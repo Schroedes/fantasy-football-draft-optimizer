@@ -39,6 +39,7 @@ def _recording_client(extra=None):
         f"{V1}/players/nfl": _PLAYERS,
         f"{PROJECTIONS}/2026/10": _WEEKLY_PROJ,
         f"{SCHEDULE}/2026": _SCHEDULE_2026,
+        f"{V1}/stats/nfl/regular/": {},   # no weekly stats
     }
     resp.update(extra or {})
 

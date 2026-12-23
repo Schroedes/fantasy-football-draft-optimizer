@@ -224,11 +224,15 @@ class _TTLCache:
         self._now: Callable[[], float] = time.monotonic
 
     def get(self, loader: Callable[[], Any]) -> Any:
-        now = self._now()
-        if self._value is None or (now - self._fetched_at) > self._ttl:
+        if not self.is_fresh():
+            now = self._now()
             self._value = loader()
             self._fetched_at = now
         return self._value
+
+    def is_fresh(self) -> bool:
+        """True if a value is cached and still within its TTL."""
+        return self._value is not None and (self._now() - self._fetched_at) <= self._ttl
 
     def has_value(self) -> bool:
         """True if a value is already cached -- never triggers a fetch."""
@@ -385,6 +389,11 @@ def create_app() -> FastAPI:
     # to get right.
     schedule_caches: dict[tuple[int, int], _TTLCache] = {}
     player_history_caches: dict[int, _TTLCache] = {}
+    # Keyed by (season, through_week) and holding raw stats, so every league
+    # in that season shares them and scores them with its own settings.
+    season_to_date_caches: dict[tuple[int, int], _TTLCache] = {}
+    # Stats fetches that failed recently -- see `_unless_recently_failed`.
+    stats_failure_caches: dict[tuple, _TTLCache] = {}
     actuals_caches: dict[tuple[str, int], _TTLCache] = {}
     waiver_claims_caches: dict[tuple[str, int], _TTLCache] = {}
     # An hour, though the schedule rarely changes: the fallback table is
@@ -468,6 +477,24 @@ def create_app() -> FastAPI:
         # finished-season stats never change, so this can cache far longer.
         return player_history_caches.setdefault(season, _TTLCache(ttl_seconds=7 * 24 * 3600))
 
+    def _season_to_date_cache_for(season: int, through_week: int) -> _TTLCache:
+        return season_to_date_caches.setdefault(
+            (season, through_week), _TTLCache(ttl_seconds=3600))
+
+    def _unless_recently_failed(key: tuple, load: Callable[[], Any], warning: str) -> Any:
+        """`load()`, or `None` if the provider can't be reached. A failure is
+        logged and remembered for 15 minutes, during which `load` isn't
+        called: the retry backoff would otherwise slow every page load."""
+        failed = stats_failure_caches.setdefault(key, _TTLCache(ttl_seconds=900))
+        if failed.is_fresh():
+            return None
+        try:
+            return load()
+        except (httpx.HTTPError, RuntimeError) as exc:
+            logging.getLogger("ffdo.api").warning("%s (%s)", warning, exc)
+            failed.get(lambda: True)
+            return None
+
     def _espn_player_pool_cache_for(season: int) -> _TTLCache:
         return espn_player_pool_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
 
@@ -540,17 +567,54 @@ def create_app() -> FastAPI:
         of it."""
         if lg.resolved_format != "dynasty":
             return None
-        try:
+
+        def _load() -> dict:
             return {
                 season: _player_history_cache_for(season).get(
                     lambda season=season: player_history_mod.fetch_season(sleeper, season))
                 for season in range(2021, lg.season)
             }
-        except (httpx.HTTPError, RuntimeError) as exc:
-            logging.getLogger("ffdo.api").warning(
-                "past-season stats fetch failed for %s (%s) -- "
-                "valuing without injury history", lg.league_key, exc)
-            return None
+
+        return _unless_recently_failed(
+            ("past seasons", lg.season), _load,
+            f"past-season stats fetch failed for {lg.league_key} -- "
+            "valuing without injury history")
+
+    def _points_so_far(
+        lg: TrackedLeague, through_week: int, league_points: dict[str, float],
+    ) -> dict[str, float]:
+        """Every player's points after `through_week` weeks, for valuation:
+        `league_points` only covers players while they were on a roster.
+
+        In a Sleeper league the weekly stats win, and the league's number
+        fills in for a player missing from them. In an ESPN league ESPN's
+        number wins, because our ESPN scoring table is incomplete for kickers
+        and defenses. Without the stats it is `league_points` alone."""
+        if through_week == 0:
+            return league_points
+
+        def _fetch() -> dict[str, dict[str, float]]:
+            # Its own client: the ESPN pages only learn the week after
+            # closing theirs.
+            sleeper = client_mod.SleeperClient()
+            try:
+                return historical_weekly_stats_mod.season_to_date(
+                    sleeper, lg.season, through_week)
+            finally:
+                sleeper.close()
+
+        stats = _unless_recently_failed(
+            ("season to date", lg.season, through_week),
+            lambda: _season_to_date_cache_for(lg.season, through_week).get(_fetch),
+            f"weekly stats fetch failed for {lg.season} -- "
+            "counting only the league's own points")
+        if stats is None:
+            return league_points
+        scored = {pid: scoring.score_stats(line, lg.scoring_settings)
+                  for pid, line in stats.items()}
+        if lg.provider == "espn":
+            return {**scored, **league_points}
+        return {**league_points, **scored}
 
     def _load_teams(sleeper: client_mod.SleeperClient, league_id: str):
         return teams_mod.parse(
@@ -1367,7 +1431,8 @@ def create_app() -> FastAPI:
         # inside it.
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         # Warms the `needs_attention` signal the `/api/leagues` switcher
         # reads -- best-effort and side-effect-only: this endpoint's own
@@ -1816,7 +1881,8 @@ def create_app() -> FastAPI:
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
         return rosters, valued, profiles
 
     def _evaluate_trade_espn(lg: TrackedLeague, payload: dict) -> dict:
@@ -1907,7 +1973,8 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         side_a = payload.get("side_a") or {}
         side_b = payload.get("side_b") or {}
@@ -2051,7 +2118,8 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         picks_by_owner: dict[int, list] = {}
         if capital:
@@ -2141,7 +2209,8 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
         free_agent_ids = waiver_value_mod.free_agents(set(profiles.keys()), rosters)
 
         return rosters, valued, profiles, free_agent_ids, your_picks
@@ -2259,7 +2328,8 @@ def create_app() -> FastAPI:
         all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         standings_rank = _standings_rank(rosters)
         power_rows = power_ranking_mod.rank(
@@ -2596,7 +2666,8 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         # A trade can be years old -- a player long since dropped/traded
         # again has no live roster to be found on, but still has a Sleeper
@@ -2626,6 +2697,8 @@ def create_app() -> FastAPI:
             evaluation = trade_value_mod.evaluate_trade(
                 side_a, side_b, valued_players=valued, pick_curve=PICK_VALUE_CURVE,
                 current_season=lg.season, round_size=lg.num_teams)
+            # The league's own points, not `_points_so_far`: the scorecard
+            # compares the ledger against league points.
             banked_a = {pid: actuals.get(pid, 0.0) for pid in trade.roster_a_gets}
             banked_b = {pid: actuals.get(pid, 0.0) for pid in trade.roster_b_gets}
             _TRADE_LEDGER.record_if_absent(
@@ -2736,7 +2809,8 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
@@ -2836,7 +2910,8 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, season_stats=season_stats)
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,

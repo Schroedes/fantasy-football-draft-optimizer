@@ -142,6 +142,7 @@ def test_dynasty_trade_builder_and_season_give_your_players_the_same_value(
         f"{V1}/state/nfl": _STATE, f"{V1}/league/L1/rosters": _ROSTERS,
         f"{V1}/league/L1/users": _USERS, f"{V1}/league/L1/traded_picks": [],
         f"{V1}/players/nfl": _PLAYERS, "/projections/": _PROJ, "/matchups/": _MATCHUPS,
+        f"{V1}/stats/nfl/regular/2026/": {},   # no weekly stats yet
         "/stats/nfl/regular/": {"p_rb": {"gp": 6, "rush_yd": 500.0},
                                 "p_wr": {"gp": 17, "rec_yd": 1100.0}},
     }

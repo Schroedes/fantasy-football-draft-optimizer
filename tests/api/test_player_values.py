@@ -1,6 +1,7 @@
 """`player_values.rest_of_season_values` passes `roster_value` the same
 arguments for every screen."""
 
+import copy
 import logging
 
 import pytest
@@ -17,6 +18,7 @@ from ffdo.engine import ros_value, waiver_value
 from ffdo.ingest import players as players_mod
 from ffdo.ingest import projections as proj_mod
 from ffdo.ingest.client import V1
+from ffdo.ingest.sleeper.transactions import TradeTransaction
 
 from tests.api.test_app import _recording_espn_client
 from tests.api.test_home_summary_endpoint import (
@@ -150,12 +152,14 @@ _PAST_SEASONS = [f"{V1}/stats/nfl/regular/{season}" for season in range(2021, 20
 
 
 class _DynastyClient(_FakeClient):
-    """Serves past seasons' stats, and like the real client can't be used
-    once closed. `failing` is a URL fragment that acts as an outage."""
+    """Serves past seasons' stats, plus `weekly` as this season's stats for
+    every week. Like the real client it can't be used once closed. `failing`
+    is a URL fragment that acts as an outage."""
 
-    def __init__(self, calls, failing=None):
+    def __init__(self, calls, failing=None, weekly=None):
         super().__init__(_base_resp())
         self._calls, self._failing, self._closed = calls, failing, False
+        self._weekly = weekly or {}
 
     def get_json(self, url, *a, **k):
         if self._closed:
@@ -163,6 +167,8 @@ class _DynastyClient(_FakeClient):
         self._calls.append(url)
         if self._failing and self._failing in url:
             raise RuntimeError("GET ... failed after 4 attempts")
+        if "/stats/nfl/regular/2026/" in url:
+            return self._weekly
         if "/stats/nfl/regular/" in url:
             return _PAST_STATS
         return super().get_json(url, *a, **k)
@@ -171,7 +177,8 @@ class _DynastyClient(_FakeClient):
         self._closed = True
 
 
-def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None):
+def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None, weekly=None,
+                  espn_league=_ESPN_TRADE_LEAGUE_RAW):
     """A dynasty league on `provider`. Returns its base URL and the list
     that collects every Sleeper URL requested."""
     store = LeagueStore(tmp_path / "ffdo.db")
@@ -179,7 +186,7 @@ def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None):
     monkeypatch.setattr(app_mod, "_TRADE_LEDGER", TradeLedger(tmp_path / "ffdo.db"))
     calls: list[str] = []
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient",
-                        lambda *a, **k: _DynastyClient(calls, failing))
+                        lambda *a, **k: _DynastyClient(calls, failing, weekly))
     if provider == "sleeper":
         store.upsert(_tracked(fmt="dynasty"))
         return "/api/leagues/sleeper:L1:2026", calls
@@ -187,7 +194,7 @@ def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None):
     store.put_credential(ProviderCredential("espn", "{SWID}", "s2value", "{SWID}", "t"))
     FakeEspn, _espn_calls = _recording_espn_client({
         "seasons/2026/players": _ESPN_TRADE_PLAYER_POOL_RAW,
-        "leagues/E1": _ESPN_TRADE_LEAGUE_RAW,
+        "leagues/E1": espn_league,
     })
     monkeypatch.setattr("ffdo.ingest.espn.client.EspnClient", FakeEspn)
     return "/api/leagues/espn:E1:2026", calls
@@ -197,7 +204,7 @@ _EVALUATE = {"partner_roster_id": 2, "side_a": {"player_ids": ["p_rb"], "picks":
              "side_b": {"player_ids": [], "picks": []}}
 
 
-@pytest.mark.parametrize("provider, method, screen", [
+_EVERY_SCREEN = pytest.mark.parametrize("provider, method, screen", [
     *[("sleeper", "GET", screen) for screen in (
         "season", "trade-builder", "trade-targets", "trades", "waivers", "home-summary")],
     ("sleeper", "POST", "trade/evaluate"),
@@ -205,6 +212,15 @@ _EVALUATE = {"partner_roster_id": 2, "side_a": {"player_ids": ["p_rb"], "picks":
         "season", "trade-builder", "waivers", "home-summary")],
     ("espn", "POST", "trade/evaluate"),
 ])
+
+
+def _season_totals(calls):
+    """The requested past-season stats URLs, without this season's weekly ones."""
+    return sorted(c for c in calls
+                  if "/stats/nfl/regular/" in c and "/regular/2026/" not in c)
+
+
+@_EVERY_SCREEN
 def test_every_dynasty_screen_values_with_past_seasons(
         monkeypatch, tmp_path, provider, method, screen):
     base, calls = _seed_dynasty(monkeypatch, tmp_path, provider)
@@ -221,7 +237,7 @@ def test_every_dynasty_screen_values_with_past_seasons(
         method, f"{base}/{screen}", json=_EVALUATE if method == "POST" else None)
 
     assert res.status_code == 200
-    assert sorted(c for c in calls if "/stats/nfl/regular/" in c) == _PAST_SEASONS
+    assert _season_totals(calls) == _PAST_SEASONS
     [history] = histories
     assert [line.games_played for line in history["p_rb"]] == [6] * len(_PAST_SEASONS)
 
@@ -250,3 +266,200 @@ def test_past_stats_outage_still_loads_the_page_using_age(
     assert res.status_code == 200
     assert captured == [(None, DYNASTY_AGE_CURVE)]
     assert "past-season stats" in caplog.text
+
+
+def _spy_on_actuals(monkeypatch):
+    """Collects the points so far of every valuation."""
+    captured = []
+    real_roster_value = ros_value.roster_value
+
+    def _spy(*args, **kwargs):
+        captured.append(dict(kwargs["actuals"]))
+        return real_roster_value(*args, **kwargs)
+
+    monkeypatch.setattr(ros_value, "roster_value", _spy)
+    return captured
+
+
+def _weekly_calls(calls):
+    return [c for c in calls if "/stats/nfl/regular/2026/" in c]
+
+
+# ESPN's own points for p_rb, which the scored stats below disagree with.
+_ESPN_LEAGUE_WITH_POINTS = copy.deepcopy(_ESPN_TRADE_LEAGUE_RAW)
+_ESPN_LEAGUE_WITH_POINTS["teams"][0]["roster"]["entries"][1]["playerPoolEntry"][
+    "player"]["stats"] = [{"statSourceId": 0, "seasonId": 2026,
+                           "scoringPeriodId": 2, "appliedTotal": 33.0}]
+# p_rb2 is a free agent in the ESPN league and rostered in the Sleeper one.
+_WEEKLY = {"p_rb": {"rush_yd": 100.0}, "p_rb2": {"rush_yd": 50.0}}
+
+
+@_EVERY_SCREEN
+def test_every_screen_counts_points_from_weekly_stats(
+        monkeypatch, tmp_path, provider, method, screen):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, provider, weekly=_WEEKLY,
+                                espn_league=_ESPN_LEAGUE_WITH_POINTS)
+    captured = _spy_on_actuals(monkeypatch)
+
+    res = TestClient(create_app()).request(
+        method, f"{base}/{screen}", json=_EVALUATE if method == "POST" else None)
+
+    assert res.status_code == 200
+    [actuals] = captured
+    # Sleeper is in week 10, the ESPN league in week 3.
+    weeks = 9 if provider == "sleeper" else 2
+    assert [c.split("/regular/")[1] for c in _weekly_calls(calls)] == [
+        f"2026/{week}" for week in range(1, weeks + 1)]
+    assert actuals["p_rb2"] == pytest.approx(5.0 * weeks)
+    if provider == "espn":
+        # ESPN's own number wins where there is one.
+        assert actuals["p_rb"] == 33.0
+
+
+def test_sleeper_points_cover_weeks_nobody_rostered_the_player(monkeypatch, tmp_path):
+    """League points only know the weeks a player was on a roster. A player
+    missing from the weekly stats keeps them."""
+    base, _calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper",
+                                 weekly={"p_rb": {"rush_yd": 100.0}})
+    league_points = {"p_rb": 10.0, "p_wr": 7.0}
+    monkeypatch.setattr(
+        "ffdo.ingest.actuals.points_so_far", lambda *a, **k: dict(league_points))
+    captured = _spy_on_actuals(monkeypatch)
+
+    assert TestClient(create_app()).get(f"{base}/season").status_code == 200
+
+    assert captured == [{"p_rb": 90.0, "p_wr": 7.0}]
+
+
+def test_no_weekly_stats_are_requested_before_the_season(monkeypatch, tmp_path):
+    monkeypatch.setitem(_STATE, "season_type", "pre")
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", weekly=_WEEKLY)
+
+    assert TestClient(create_app()).get(f"{base}/season").status_code == 200
+
+    assert _weekly_calls(calls) == []
+
+
+def test_leagues_share_weekly_stats_but_score_them_their_own_way(monkeypatch, tmp_path):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", weekly=_WEEKLY)
+    app_mod._STORE.upsert(_tracked(
+        fmt="dynasty", league_key="sleeper:L2:2026", provider_league_id="L2",
+        scoring_settings={"rush_yd": 0.2}))
+    captured = _spy_on_actuals(monkeypatch)
+    client = TestClient(create_app())
+
+    for url in (base, "/api/leagues/sleeper:L2:2026"):
+        assert client.get(f"{url}/season").status_code == 200
+
+    assert [actuals["p_rb"] for actuals in captured] == [90.0, 180.0]
+    assert len(_weekly_calls(calls)) == 9
+
+
+def test_trade_ledger_banks_the_leagues_own_points(monkeypatch, tmp_path):
+    """The scorecard compares the ledger with league points, so the ledger
+    must not record the all-player numbers values use."""
+    base, _calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", weekly=_WEEKLY)
+    monkeypatch.setattr(
+        "ffdo.ingest.actuals.points_so_far", lambda *a, **k: {"p_rb": 10.0})
+    trade = TradeTransaction(transaction_id="T1", season=2026, week=3, roster_a_id=1, roster_b_id=2,
+                  roster_a_gets=("p_rb2",), roster_b_gets=("p_rb",),
+                  picks_to_a=[], picks_to_b=[], traded_at_ms=0)
+    monkeypatch.setattr(
+        "ffdo.ingest.sleeper.transactions.fetch_trades", lambda *a, **k: [trade])
+
+    assert TestClient(create_app()).get(f"{base}/trades").status_code == 200
+
+    [entry] = app_mod._TRADE_LEDGER.list_for_league("sleeper:L1:2026")
+    assert entry.banked_a_at_trade == {"p_rb2": 0.0}
+    assert entry.banked_b_at_trade == {"p_rb": 10.0}
+
+
+def test_a_productive_free_agent_is_worth_more_than_an_idle_one(monkeypatch, tmp_path):
+    base, _calls = _seed_dynasty(
+        monkeypatch, tmp_path, "sleeper",
+        weekly={"p_hot": {"rec": 8.0, "rec_yd": 150.0}})
+    free_agent = {"first_name": "Free", "position": "WR", "team": "EEE",
+                  "age": 24, "years_exp": 2, "active": True}
+    players = {**_PLAYERS, "p_hot": {**free_agent, "last_name": "Hot"},
+               "p_idle": {**free_agent, "last_name": "Idle"}}
+    projections = _PROJ + [
+        {"player_id": pid, "last_modified": _PROJ[0]["last_modified"],
+         "stats": {"rec": 90.0, "rec_yd": 1200.0}} for pid in ("p_hot", "p_idle")]
+    resp = {**_base_resp(), f"{V1}/players/nfl": players, "/projections/": projections}
+    monkeypatch.setattr("tests.api.test_player_values._base_resp", lambda: resp)
+    captured = []
+    real_recommend_adds = waiver_value.recommend_adds
+
+    def _spy(free_agent_ids, your_roster_ids, valued, *args, **kwargs):
+        captured.append(valued)
+        return real_recommend_adds(free_agent_ids, your_roster_ids, valued, *args, **kwargs)
+
+    monkeypatch.setattr(waiver_value, "recommend_adds", _spy)
+
+    assert TestClient(create_app()).get(f"{base}/waivers").status_code == 200
+
+    [valued] = captured
+    assert valued["p_hot"].vor > valued["p_idle"].vor
+
+
+def _clocked_caches(monkeypatch):
+    """A clock for every cache the app creates, in seconds."""
+    clock = [0.0]
+
+    class _ClockedCache(app_mod._TTLCache):
+        def __init__(self, ttl_seconds):
+            super().__init__(ttl_seconds)
+            self._now = lambda: clock[0]
+
+    monkeypatch.setattr(app_mod, "_TTLCache", _ClockedCache)
+    return clock
+
+
+@_EVERY_SCREEN
+def test_a_stats_outage_is_remembered_for_15_minutes(
+        monkeypatch, tmp_path, caplog, provider, method, screen):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, provider,
+                                failing="/stats/nfl/regular/")
+    clock = _clocked_caches(monkeypatch)
+    client = TestClient(create_app())
+
+    def _load_page():
+        calls.clear()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="ffdo.api"):
+            res = client.request(
+                method, f"{base}/{screen}", json=_EVALUATE if method == "POST" else None)
+        assert res.status_code == 200
+        return ([c.split("/regular/")[1] for c in calls if "/stats/nfl/regular/" in c],
+                [r.getMessage() for r in caplog.records if "stats" in r.getMessage()])
+
+    requested, warnings = _load_page()
+    # The first failure ends each fetch.
+    assert sorted(requested) == ["2021", "2026/1"]
+    assert len(warnings) == 2
+
+    clock[0] = 899.0
+    assert _load_page() == ([], [])
+
+    clock[0] = 901.0
+    assert sorted(_load_page()[0]) == ["2021", "2026/1"]
+
+
+def test_weekly_stats_count_again_after_an_outage(monkeypatch, tmp_path):
+    """Trade targets keeps league points for an hour. An outage must not be
+    kept along with them."""
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper")
+    outage = ["/stats/nfl/regular/2026/"]
+    monkeypatch.setattr(
+        "ffdo.ingest.client.SleeperClient",
+        lambda *a, **k: _DynastyClient(calls, outage[0], _WEEKLY))
+    clock = _clocked_caches(monkeypatch)
+    captured = _spy_on_actuals(monkeypatch)
+    client = TestClient(create_app())
+
+    assert client.get(f"{base}/trade-targets").status_code == 200
+    outage[0] = None
+    clock[0] = 901.0
+    assert client.get(f"{base}/trade-targets").status_code == 200
+
+    assert [actuals.get("p_rb2") for actuals in captured] == [88.0 * 9, 45.0]
