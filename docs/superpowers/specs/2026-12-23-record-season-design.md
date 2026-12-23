@@ -66,7 +66,7 @@ Kickoff times come from ESPN's public scoreboard, because Sleeper's schedule has
 
 ### When something goes wrong
 
-- Each source is saved on its own. If one is down, the other is kept and the failed one is retried every five minutes until the window closes.
+- Each source is saved on its own. If one is down, the other is kept and the failed one is retried until the window closes: every five minutes before a kickoff, every 30 minutes in longer windows.
 - When a window closes without a copy, that part is marked **missed**. It is never filled in later.
 - Windows from before the recorder was first started are not reported as missed.
 
