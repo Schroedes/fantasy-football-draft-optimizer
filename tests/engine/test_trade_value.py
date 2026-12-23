@@ -44,18 +44,28 @@ def test_differential_pct_is_none_when_a_side_is_zero():
     assert result.differential_pct is None
 
 
-def test_differential_pct_is_none_when_one_side_is_zero_and_other_is_negative():
-    """Regression: the guard must check each side explicitly, not
-    min(a, b) != 0 -- engine.vor.compute can produce negative VOR for a
-    below-replacement player, so min() alone doesn't detect 'either side
-    is exactly zero' when the OTHER side is negative."""
-    valued = {"p1": _valued("p1", 0.0), "p2": _valued("p2", -5.0)}
-    side_a = {"player_ids": ["p1"], "picks": []}
-    side_b = {"player_ids": ["p2"], "picks": []}
+def test_differential_pct_is_none_when_a_side_is_only_below_replacement_players():
+    valued = {"p1": _valued("p1", 10.0), "p2": _valued("p2", -5.0)}
     result = trade_value.evaluate_trade(
-        side_a, side_b, valued_players=valued, pick_curve={},
-        current_season=2026, round_size=12)
+        {"player_ids": ["p1"], "picks": []}, {"player_ids": ["p2"], "picks": []},
+        valued_players=valued, pick_curve={}, current_season=2026, round_size=12)
+    assert result.side_b_value == 0.0
     assert result.differential_pct is None
+
+
+@pytest.mark.parametrize("extra", [
+    {"player_ids": ["p1", "scrub"], "picks": []},
+    {"player_ids": ["p1"], "picks": [_pick(round=4, slot=1)]},
+])
+def test_adding_a_useless_player_or_pick_never_lowers_a_sides_total(extra):
+    valued = {"p1": _valued("p1", 40.0), "p2": _valued("p2", 35.0),
+              "scrub": _valued("scrub", -60.0)}
+    curve = {4: {"exact": {1: -26.0}}}
+    result = trade_value.evaluate_trade(
+        extra, {"player_ids": ["p2"], "picks": []}, valued_players=valued,
+        pick_curve=curve, current_season=2026, round_size=12)
+    assert result.side_a_value == pytest.approx(40.0)
+    assert result.differential == pytest.approx(5.0)
 
 
 def test_differential_pct_computed_against_the_smaller_side():

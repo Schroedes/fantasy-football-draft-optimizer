@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from ffdo.domain.models import DraftPickAsset, RosterEntry, ValuedPlayer
 from ffdo.engine import power_ranking, roster_needs
 from ffdo.engine import pick_value
-from ffdo.engine.trade_value import evaluate_trade
+from ffdo.engine.trade_value import evaluate_trade, player_value
 
 _POSITIONS = ("QB", "RB", "WR", "TE")
 _NEEDY = ("Moderate", "Severe")
@@ -79,39 +79,28 @@ def _build_offer_package(
     current_season: int,
     round_size: int,
 ) -> tuple[tuple[str, ...], tuple[DraftPickAsset, ...], float] | None:
-    """Grows an offer package -- single best player, then a bridging pick
-    (dynasty/keeper only), then a second player -- stopping as soon as the
-    raw value gap against `target_value` is inside the fair band. Returns
-    None if nothing within the 2-player cap closes the gap (spec Step 3)."""
-    if not candidates:
-        return None
-    ranked = sorted(candidates, key=lambda pid: -valued[pid].vor)
-    offer_players = [ranked[0]]
-    offer_picks: list[DraftPickAsset] = []
+    """Finds the smallest offer whose value is inside the fair band of
+    `target_value`: your best player, then him plus a bridging pick
+    (dynasty/keeper only), then your best two, then those two plus a pick.
+    The bridging pick is the most valuable one that doesn't overshoot the
+    target. Only players and picks worth something are offered. Returns None
+    if nothing within the 2-player cap closes the gap (spec Step 3)."""
+    ranked = sorted((pid for pid in candidates if player_value(valued[pid]) > 0),
+                    key=lambda pid: -valued[pid].vor)
+    pick_worth = [(pick_value.slot_value(p, pick_curve, current_season=current_season,
+                                         round_size=round_size), p) for p in your_picks]
 
-    def _value_and_gap() -> tuple[float, float]:
-        value = sum(valued[pid].vor for pid in offer_players) + sum(
-            pick_value.slot_value(p, pick_curve, current_season=current_season,
-                                  round_size=round_size) for p in offer_picks)
-        return value, abs(target_value - value)
+    for count in range(1, min(len(ranked), _MAX_OFFER_PLAYERS) + 1):
+        offer_players = tuple(ranked[:count])
+        value = sum(player_value(valued[pid]) for pid in offer_players)
+        if abs(target_value - value) < _FAIR_MAGNITUDE:
+            return offer_players, (), value
 
-    value, gap = _value_and_gap()
-    if gap < _FAIR_MAGNITUDE:
-        return tuple(offer_players), tuple(offer_picks), value
-
-    if your_picks:
-        best_pick = max(your_picks, key=lambda p: pick_value.slot_value(
-            p, pick_curve, current_season=current_season, round_size=round_size))
-        offer_picks.append(best_pick)
-        value, gap = _value_and_gap()
-        if gap < _FAIR_MAGNITUDE:
-            return tuple(offer_players), tuple(offer_picks), value
-
-    if len(ranked) >= _MAX_OFFER_PLAYERS:
-        offer_players.append(ranked[1])
-        value, gap = _value_and_gap()
-        if gap < _FAIR_MAGNITUDE:
-            return tuple(offer_players), tuple(offer_picks), value
+        fitting = [wp for wp in pick_worth if 0 < wp[0] <= target_value - value]
+        if fitting:
+            worth, bridge = max(fitting, key=lambda wp: wp[0])
+            if target_value - (value + worth) < _FAIR_MAGNITUDE:
+                return offer_players, (bridge,), value + worth
 
     return None
 
@@ -135,8 +124,11 @@ def _net_value_gain(
     regardless of how many spots actually opened, per the spec's own
     simplification. Any picks in ``offer_picks`` are valued via
     ``pick_value.slot_value`` and subtracted from the net gain, so a pick
-    given away as part of the offer costs you just like a player would."""
-    before_value, _ = power_ranking.team_value(your_roster, valued, league, position="OVR", scope="full")
+    given away as part of the offer costs you just like a player would.
+    Below-replacement players count as zero on both sides of the comparison,
+    so unloading one is not a gain."""
+    before_value, _ = power_ranking.team_value(
+        your_roster, valued, league, position="OVR", scope="full", clip_negative=True)
     after_ids = (set(your_roster.player_ids) - set(offer_ids)) | set(target_ids)
     if len(offer_ids) > len(target_ids):
         valued_fas = [pid for pid in free_agent_ids if pid in valued]
@@ -144,7 +136,8 @@ def _net_value_gain(
             best_fa = max(valued_fas, key=lambda pid: valued[pid].vor)
             after_ids = after_ids | {best_fa}
     after_roster = replace(your_roster, player_ids=tuple(after_ids))
-    after_value, _ = power_ranking.team_value(after_roster, valued, league, position="OVR", scope="full")
+    after_value, _ = power_ranking.team_value(
+        after_roster, valued, league, position="OVR", scope="full", clip_negative=True)
     pick_cost = sum(pick_value.slot_value(p, pick_curve, current_season=current_season,
                                           round_size=round_size) for p in offer_picks)
     return (after_value - before_value) - pick_cost
@@ -195,7 +188,7 @@ def suggest_for_team(
         if target_id is None:
             continue
         target_ids = (target_id,)
-        target_value = valued[target_id].vor
+        target_value = player_value(valued[target_id])
 
         for offer_position in offer_positions:
             candidates = _candidates_excluding(your_hypo, valued, offer_position, excluded)

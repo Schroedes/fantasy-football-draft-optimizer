@@ -1942,16 +1942,17 @@ def create_app() -> FastAPI:
                 return None
             vp = valued.get(pid)
             return {"player_id": pid, "name": prof.full_name, "position": prof.position,
-                    "value": round(vp.vor, 1) if vp is not None else 0.0}
+                    "value": round(trade_value_mod.player_value(vp), 1) if vp is not None else 0.0}
 
         teams = []
         for r in rosters:
             players = []
-            for pid in r.player_ids:
+            # Sorted by VOR, not the displayed value: every below-replacement
+            # player displays 0.0, and the better ones should still come first.
+            for pid in sorted(r.player_ids, key=lambda pid: -valued[pid].vor if pid in valued else 0.0):
                 row = _player_row(pid)
                 if row is not None:
                     players.append(row)
-            players.sort(key=lambda p: -p["value"])
             teams.append({
                 "roster_id": r.roster_id, "team_name": r.team_name,
                 "is_you": r.roster_id == lg.roster_id,
@@ -2026,7 +2027,7 @@ def create_app() -> FastAPI:
                 return None
             vp = valued.get(pid)
             return {"player_id": pid, "name": prof.full_name, "position": prof.position,
-                    "value": round(vp.vor, 1) if vp is not None else 0.0}
+                    "value": round(trade_value_mod.player_value(vp), 1) if vp is not None else 0.0}
 
         def _pick_row(asset) -> dict:
             return {
@@ -2043,11 +2044,12 @@ def create_app() -> FastAPI:
         teams = []
         for r in rosters:
             players = []
-            for pid in r.player_ids:
+            # Sorted by VOR, not the displayed value: every below-replacement
+            # player displays 0.0, and the better ones should still come first.
+            for pid in sorted(r.player_ids, key=lambda pid: -valued[pid].vor if pid in valued else 0.0):
                 row = _player_row(pid)
                 if row is not None:
                     players.append(row)
-            players.sort(key=lambda p: -p["value"])
             picks = sorted(
                 (_pick_row(a) for a in picks_by_owner.get(r.roster_id, [])),
                 key=lambda p: (p["season"], p["round"]))

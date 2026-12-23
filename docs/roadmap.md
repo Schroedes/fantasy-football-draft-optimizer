@@ -8,7 +8,7 @@ One package is one session, one branch and one pull request into `main`.
 
 | | Package | Items | Main files it owns | Needs first | Size |
 |---|---|---|---|---|---|
-| ☐ | **A. Honest trade math** | 11 pick values, 12 no negative values | `engine/pick_value.py`, `engine/trade_value.py`, `engine/trade_targets.py`, `PICK_VALUE_CURVE` in `domain/constants.py` | – | Small |
+| ☑ | **A. Honest trade math** | 11 pick values, 12 no negative values | `engine/pick_value.py`, `engine/trade_value.py`, `engine/trade_targets.py`, `PICK_VALUE_CURVE` in `domain/constants.py` | – | Small |
 | ☑ | **B. Small draft and lineup fixes** | 4 bye weeks from the schedule, 2 ADP in the league's format, 6 FLEX by points | bye table in `domain/constants.py`, `api/app.py` near line 1010, `engine/weekly_lineup.py` | – | Small |
 | ☐ | **C. One source of player values** | 7 ESPN averaged with Sleeper, plus the groundwork below | `api/app.py`, `ingest/projections.py`, `ingest/sleeper/`, `ingest/espn/` | B | Medium |
 | ☐ | **D. Record the season** | Everything under "What the app should record" in the report | New module, `api/store.py` | – | Medium |

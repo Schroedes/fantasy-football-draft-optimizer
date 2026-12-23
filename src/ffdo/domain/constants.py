@@ -152,16 +152,24 @@ DYNASTY_AGE_CURVE: Final[dict[str, dict[int, float]]] = {
     },
 }
 
-# Fit from Task 2's real run -- paste the EXACT printed output here,
-# including its leading comment line recording which leagues/seasons/
-# MIN_SAMPLE it was fit from. Do not hand-edit the pasted values.
-# Fit from 2026-09-12, leagues ['1312210128811872256', '1312145369592766464'], seasons [2025, 2026], MIN_SAMPLE=3
+# What a rookie pick is worth on the app's own player-value scale, by round and
+# slot in a 12-team draft. From 635 real rookie drafts: each pick's average
+# value over three seasons, smoothed so an earlier pick is never worth less
+# than a later one (docs/research/optimizer-research-report.md, section 3).
+# The report publishes 1.01-1.04, 1.06, 1.08, 1.10, 1.12, 2.03 and 2.06 onward;
+# the slots between are straight-line interpolated.
+# Do NOT paste scripts/fit_pick_value.py output here: that fit used only two
+# leagues' drafts and was mostly noise (it priced 1.08 at -54 and 1.12 at +21).
 PICK_VALUE_CURVE: Final[dict[int, dict]] = {
-    1: {'exact': {1: 37.4, 2: -11.55, 3: 15.3, 4: 17.1, 5: 7.99, 6: 8.25, 7: 16.98, 8: -53.6, 9: 14.45, 10: 15.58, 11: -32.85, 12: 21.22}, 'early': 14.51, 'mid': -5.99, 'late': 4.6, 'round_avg': 4.38},
-    2: {'exact': {1: -20.9, 2: -18.9, 3: -34.22, 4: 9.42, 5: -17.57, 6: -38.47, 7: -46.08, 8: -35.0, 9: -26.98, 10: -23.1, 11: -51.95, 12: -52.42}, 'early': -16.15, 'mid': -34.28, 'late': -38.61, 'round_avg': -29.68},
-    3: {'exact': {1: -80.03, 2: -14.48, 3: -27.43, 4: -48.65, 5: -19.2, 6: -36.45, 7: -51.8, 8: -43.77, 9: -56.1, 10: -16.6, 11: -33.15, 12: -40.27}, 'early': -42.65, 'mid': -37.81, 'late': -36.53, 'round_avg': -39.0},
-    4: {'exact': {}, 'early': -26.42, 'mid': -60.37, 'late': -69.29, 'round_avg': -52.03},
-    5: {'exact': {}, 'early': -46.47, 'mid': -51.75, 'late': -47.35, 'round_avg': -48.53},
+    1: {"exact": {1: 74.0, 2: 70.0, 3: 66.0, 4: 57.0, 5: 45.5, 6: 34.0,
+                  7: 30.0, 8: 26.0, 9: 24.5, 10: 23.0, 11: 22.0, 12: 21.0},
+        "round_avg": 41.1},
+    2: {"exact": {1: 18.7, 2: 16.3, 3: 14.0, 4: 9.3, 5: 4.7, 6: 0.0,
+                  7: 0.0, 8: 0.0, 9: 0.0, 10: 0.0, 11: 0.0, 12: 0.0},
+        "round_avg": 5.3},
+    3: {"exact": {}, "round_avg": 0.0},
+    4: {"exact": {}, "round_avg": 0.0},
+    5: {"exact": {}, "round_avg": 0.0},
 }
 
 # Fit from Task 3's real run -- paste the EXACT printed output here,
