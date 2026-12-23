@@ -11,6 +11,13 @@ from ffdo.domain.models import (
 from ffdo.engine import ros_value as ros_value_mod
 
 
+def season_weeks(season: int) -> int:
+    """Regular-season length. The NFL moved 17 -> 18 games in 2024, so a
+    pace projection must normalize against the right number or every
+    season before 2024 reads ~6% high."""
+    return SEASON_LENGTH.get(season, 18)
+
+
 def rest_of_season_values(
     lg: TrackedLeague,
     player_ids: Iterable[str],
@@ -32,6 +39,6 @@ def rest_of_season_values(
         profiles=profiles,
         actuals=actuals,
         weeks_played=through_week,
-        season_weeks=SEASON_LENGTH.get(lg.season, 18),
+        season_weeks=season_weeks(lg.season),
         history=history,
         age_curve=DYNASTY_AGE_CURVE if history is not None else None)

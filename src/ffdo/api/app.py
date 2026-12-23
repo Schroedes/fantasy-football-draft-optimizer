@@ -284,7 +284,7 @@ def create_app() -> FastAPI:
     from ffdo.api import player_values as player_values_mod
     from ffdo.domain import models as models_mod
     from ffdo.domain.constants import (
-        FAAB_BID_CURVE, PICK_VALUE_CURVE, SEASON_LENGTH)
+        FAAB_BID_CURVE, PICK_VALUE_CURVE)
     from ffdo.domain.models import DraftPickAsset
     from ffdo.engine import auction, scoring, vor
     from ffdo.engine import pick_value as pick_value_mod
@@ -1154,12 +1154,6 @@ def create_app() -> FastAPI:
         board["is_mock"] = is_mock
         return board
 
-    def _season_weeks(season: int) -> int:
-        """Regular-season length. The NFL moved 17 -> 18 games in 2024, so a
-        pace projection must normalize against the right number or every
-        season before 2024 reads ~6% high."""
-        return SEASON_LENGTH.get(season, 18)
-
     def _through_week(nfl) -> int:
         """The last week whose actual points are final.
 
@@ -1168,7 +1162,7 @@ def create_app() -> FastAPI:
         low mid-week and then jump on Tuesday. Preseason has no scored weeks
         at all, and once the regular season is over every week counts."""
         if nfl.complete:
-            return _season_weeks(nfl.season)
+            return player_values_mod.season_weeks(nfl.season)
         if nfl.season_type == "pre":
             return 0
         return max(0, nfl.week - 1)
@@ -1307,7 +1301,8 @@ def create_app() -> FastAPI:
         all_pids = {pid for r in rosters for pid in r.player_ids}
         # THE FROZEN SEAM (see engine/ros_value.py): sub-project #4 swaps the
         # body of `roster_value` for a real multi-year model and keeps its
-        # call shape (reached through `player_values`). Nothing here may reach inside it.
+        # call shape (reached through `player_values`). Nothing here may reach
+        # inside it.
         valued = player_values_mod.rest_of_season_values(
             lg, all_pids, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week, history=history)

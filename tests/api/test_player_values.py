@@ -40,3 +40,8 @@ def test_matches_a_direct_roster_value_call(fmt, season, history, age_curve):
         season_weeks=SEASON_LENGTH.get(season, 18), history=history,
         age_curve=age_curve)
     assert set(result) == set(profiles)
+
+
+@pytest.mark.parametrize("season, weeks", [(2023, 17), (2024, 18), (2099, 18)])
+def test_season_weeks(season, weeks):
+    assert player_values_mod.season_weeks(season) == weeks
