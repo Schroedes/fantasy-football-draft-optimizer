@@ -387,6 +387,8 @@ I read search summaries of these, not the full papers.
 
 ## 7. Roadmap
 
+This is the evidence for each change. The build order and progress are in the [roadmap](../roadmap.md).
+
 **Ready before the August 2027 drafts**
 
 | # | Change | Gain (range) | Confidence | Data needed | Effort | Files |
