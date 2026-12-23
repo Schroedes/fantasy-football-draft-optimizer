@@ -11,16 +11,21 @@ so they must not be eligible to fill a slot at all, not merely score low
 enough to lose the comparison (a thin position with every remaining option
 also scoring low could otherwise still "win" a slot by default).
 
-`optimal_slots` is a slot-labeled sibling of `engine.roster.team_lineup`:
-the IDENTICAL two-phase (dedicated-slots-first, then FLEX) greedy walk
-`engine.replacement.greedy_fill_slots` already performs, reimplemented
-here only to additionally record which specific `league.starting_slots`
-index each pick fills -- `greedy_fill_slots` itself returns just the
-aggregate starter set, which is enough for #2's power ranking but not for
-a slot-by-slot diff against the provider's own positionally-aligned
-starters array. Neither `greedy_fill_slots` nor `team_lineup` is modified;
-for an identical roster and league this produces the identical starter
-SET team_lineup would.
+`optimal_slots` and `diff` compare players by PROJECTED POINTS, not VOR.
+Value over replacement prices scarcity, which matters when acquiring a
+player; once he is on the roster, a lineup scores whatever its starters
+score. Ranking FLEX by VOR benched the higher scorer whenever his position
+was deeper league-wide, costing about 1.5 points a week in superflex and
+close to nothing in one-QB leagues (docs/research/
+optimizer-research-report.md, sections 3 and 4).
+
+The walk is the same two-phase one `engine.replacement.greedy_fill_slots`
+performs (dedicated slots first, then FLEX), reimplemented here to record
+which `league.starting_slots` index each pick fills, for a slot-by-slot
+diff against the provider's own positionally-aligned starters array.
+`engine.roster.team_lineup` still ranks by VOR, since the power ranking
+measures roster value rather than one week's score, so the two can pick
+different FLEX starters.
 """
 
 from __future__ import annotations
@@ -58,14 +63,18 @@ def optimal_slots(
     valued: Mapping[str, ValuedPlayer],
     league,
 ) -> dict[int, str | None]:
-    vor_by_pid = {pid: vp.vor for pid, vp in valued.items()}
+    points = {pid: vp.projected_points for pid, vp in valued.items()}
     positions = {pid: vp.profile.position for pid, vp in valued.items()}
-    ranked = rank_by_position(vor_by_pid, positions)
+    ranked = rank_by_position(points, positions)
     cursor: dict[str, int] = dict.fromkeys(ranked, 0)
 
     slots = league.starting_slots
     dedicated = [(i, s) for i, s in enumerate(slots) if s not in FLEX_ELIGIBILITY]
-    flex = [(i, s) for i, s in enumerate(slots) if s in FLEX_ELIGIBILITY]
+    # Narrowest first, whatever order the league lists them in: a SUPER_FLEX
+    # that chose before FLEX could take a WR and leave a QB, whom FLEX
+    # can't use, on the bench.
+    flex = sorted(((i, s) for i, s in enumerate(slots) if s in FLEX_ELIGIBILITY),
+                  key=lambda slot: len(FLEX_ELIGIBILITY[slot[1]]))
 
     result: dict[int, str | None] = {}
     for i, slot in dedicated:
@@ -107,7 +116,7 @@ def diff(
         if pid is None:
             return 0.0
         vp = valued.get(pid)
-        return vp.vor if vp is not None else 0.0
+        return vp.projected_points if vp is not None else 0.0
 
     current_starter_ids = {pid for pid in current_starters if pid is not None}
 

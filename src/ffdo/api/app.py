@@ -139,8 +139,8 @@ def _adp_formats(league) -> tuple[str, ...]:
 def _adp_means(adp_data: dict, league) -> dict[str, float]:
     """player_id -> ADP in the league's format, or in the next closest format
     for a player that format doesn't rank (Sleeper sends 999 for "no ADP").
-    In practice only late picks need the fallback: the narrower columns
-    simply stop sooner."""
+    Nearly all of those are late picks: the narrower columns simply stop
+    sooner."""
     formats = _adp_formats(league)
     means = {}
     for pid, market in adp_data.items():
