@@ -318,6 +318,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest.espn import rosters as espn_rosters_mod
     from ffdo.ingest.espn import teams as espn_teams_mod
     from ffdo.ingest.espn import transactions as espn_transactions_mod
+    from ffdo.ingest.espn import weekly_projections as espn_weekly_mod
     from ffdo.ingest.sleeper import historical_weekly_stats as historical_weekly_stats_mod
     from ffdo.ingest.sleeper import player_history as player_history_mod
     from ffdo.ingest.sleeper import traded_picks as traded_picks_mod
@@ -402,10 +403,41 @@ def create_app() -> FastAPI:
         return weekly_proj_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
 
     def _weekly_projections(
-        sleeper: client_mod.SleeperClient, nfl,
+        sleeper: client_mod.SleeperClient, nfl, *,
+        espn_id_index: dict, profiles: dict,
     ) -> dict[str, models_mod.WeeklyProjection]:
-        return _weekly_proj_cache_for(nfl.season, nfl.week).get(
-            lambda: weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week))
+        """This week's projections: Sleeper's averaged with ESPN's, or
+        whichever one answers. Raises Sleeper's error if neither does.
+
+        The result is cached even when a source failed, so an outage is not
+        waited for again on every page load.
+        """
+        def _load() -> dict[str, models_mod.WeeklyProjection]:
+            log = logging.getLogger("ffdo.api")
+            from_sleeper, sleeper_error = {}, None
+            try:
+                from_sleeper = weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week)
+            except (httpx.HTTPError, RuntimeError) as exc:
+                sleeper_error = exc
+                log.warning("weekly projections: Sleeper failed for week %s (%s)",
+                            nfl.week, exc)
+
+            from_espn = {}
+            try:
+                from_espn = espn_weekly_mod.parse(
+                    espn_weekly_mod.fetch(nfl.season, nfl.week), nfl.season, nfl.week,
+                    espn_id_index=espn_id_index, profiles=profiles)
+            except (httpx.HTTPError, RuntimeError, ValueError, KeyError,
+                    TypeError, AttributeError) as exc:
+                log.warning("weekly projections: ESPN failed for week %s (%s)",
+                            nfl.week, exc)
+
+            if sleeper_error is not None and not from_espn:
+                raise sleeper_error
+            return proj_mod.average_weekly(
+                from_sleeper, from_espn, stat_keys=espn_weekly_mod.STAT_KEYS.values())
+
+        return _weekly_proj_cache_for(nfl.season, nfl.week).get(_load)
 
     def _schedule_cache_for(season: int, week: int) -> _TTLCache:
         return schedule_caches.setdefault((season, week), _TTLCache(ttl_seconds=60))
@@ -1515,19 +1547,20 @@ def create_app() -> FastAPI:
     def _lineup_espn(lg: TrackedLeague) -> dict:
         """ESPN's weekly-lineup view. Roster identity (who's on the team,
         who's currently starting) comes from ESPN's own feed, crosswalked
-        to Sleeper ids -- but weekly projections and the schedule/lock
-        feed are Sleeper-sourced regardless of provider, same posture as
-        #2's valuation inputs (no ESPN equivalent exists). ESPN doesn't
-        hand back a pre-ordered starters array the way Sleeper does, so
-        `espn_rosters_mod.slot_aligned_starters` rebuilds that alignment
-        from each roster entry's own `lineupSlotId`."""
+        to Sleeper ids -- while weekly projections (`_weekly_projections`)
+        and the Sleeper schedule/lock feed are the same for either
+        provider. ESPN doesn't hand back a pre-ordered starters array the
+        way Sleeper does, so `espn_rosters_mod.slot_aligned_starters`
+        rebuilds that alignment from each roster entry's own
+        `lineupSlotId`."""
         cred = _require_espn_credential("the weekly lineup")
 
         sleeper = client_mod.SleeperClient()
         try:
             nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
-            weekly_proj = _weekly_projections(sleeper, nfl)
+            weekly_proj = _weekly_projections(
+                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -1627,10 +1660,9 @@ def create_app() -> FastAPI:
     def get_lineup(league_key: str) -> dict:
         """This week's optimal-lineup recommendation vs. your actual
         current starters, lock-aware. Weekly projections and the
-        schedule/lock feed are Sleeper-sourced regardless of provider (no
-        ESPN equivalent exists) -- `_lineup_espn` still builds a real
-        recommendation for ESPN leagues by crosswalking ESPN's own
-        roster/starters onto those Sleeper-sourced values.
+        schedule/lock feed are the same for either provider --
+        `_lineup_espn` builds its recommendation by crosswalking ESPN's own
+        roster/starters onto them.
         """
         lg = _load_league(league_key)
         if lg.provider == "espn":
@@ -1649,11 +1681,12 @@ def create_app() -> FastAPI:
                     "ledger": None,
                 }
 
-            profiles, _espn_id_index = players_cache.get(lambda: _load_players(sleeper))
+            profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             rosters = rosters_mod.fetch(sleeper, lg.provider_league_id)
             current_starters = rosters_mod.raw_starters(
                 sleeper, lg.provider_league_id, lg.roster_id)
-            weekly_proj = _weekly_projections(sleeper, nfl)
+            weekly_proj = _weekly_projections(
+                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
 
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
@@ -2150,7 +2183,8 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
-            weekly_proj = _weekly_projections(sleeper, nfl_now)
+            weekly_proj = _weekly_projections(
+                sleeper, nfl_now, espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl_now.season, nfl_now.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl_now.season, nfl_now.week))
@@ -2315,7 +2349,9 @@ def create_app() -> FastAPI:
             nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
             current_starters = rosters_mod.raw_starters(
                 sleeper, lg.provider_league_id, lg.roster_id)
-            weekly_proj = _weekly_projections(sleeper, nfl)
+            _profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
+            weekly_proj = _weekly_projections(
+                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))

@@ -16,10 +16,12 @@ historical market signal this project trusts.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from ffdo.domain.models import MarketADP, SeasonProjection
+from ffdo.domain.models import MarketADP, SeasonProjection, WeeklyProjection
 
 # NFL regular seasons open in the first full week of September.
 SEASON_START: dict[int, datetime] = {
@@ -129,3 +131,36 @@ def parse(
             last_modified=modified,
         )
     return proj, adp
+
+
+def average_weekly(
+    sleeper: Mapping[str, WeeklyProjection],
+    espn: Mapping[str, WeeklyProjection],
+    *,
+    stat_keys: Collection[str],
+) -> dict[str, WeeklyProjection]:
+    """Sleeper's and ESPN's weekly projections, averaged stat by stat so that
+    any league's scoring works.
+
+    `stat_keys` are the stats ESPN supplies: a source that leaves one out
+    counts as 0 for it, and every other stat keeps Sleeper's number. A source
+    with nothing but zeros in them doesn't project the player, so the other is
+    used alone.
+    """
+    def _projects(projection: WeeklyProjection) -> bool:
+        return any(projection.stats.get(key) for key in stat_keys)
+
+    out = dict(sleeper)
+    for player_id, theirs in espn.items():
+        if not _projects(theirs):
+            continue
+        ours = sleeper.get(player_id)
+        if ours is None or not _projects(ours):
+            out[player_id] = theirs
+            continue
+        stats = dict(ours.stats)
+        for key in stat_keys:
+            if key in ours.stats or key in theirs.stats:
+                stats[key] = (ours.stats.get(key, 0.0) + theirs.stats.get(key, 0.0)) / 2
+        out[player_id] = replace(ours, stats=stats)
+    return out

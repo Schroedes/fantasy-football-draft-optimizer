@@ -94,7 +94,11 @@ def build(
     espn_id_index: Mapping[str, str],
     profiles: Mapping[str, PlayerProfile],
     espn_players: Mapping[str, tuple[str, str, int]],
+    *,
+    log_unmatched: bool = True,
 ) -> Crosswalk:
+    """`log_unmatched=False` silences the warning for each skill player with
+    no match; `unmatched` still lists them."""
     sleeper_by_espn_id = {espn_id: sleeper_id
                           for sleeper_id, espn_id in espn_id_index.items()}
 
@@ -127,6 +131,8 @@ def build(
             resolved[espn_id] = candidates[0]
         else:
             unmatched.append(espn_id)
+            if not log_unmatched:
+                continue
             # Explicit and logged, never silent -- same discipline the
             # original design applies to its market-calibration fallback.
             # `unmatched` (returned below) is the structured form a caller

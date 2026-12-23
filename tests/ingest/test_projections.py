@@ -1,6 +1,7 @@
 # tests/ingest/test_projections.py
 import pytest
 
+from ffdo.domain.models import WeeklyProjection
 from ffdo.ingest import projections, snapshot
 
 
@@ -125,3 +126,41 @@ def test_adp_is_preserved_even_for_contaminated_seasons():
                     if v.adp.get("half_ppr", 999) < 999)
     assert len(ranked) > 100
     assert ranked[0][0] < 5
+
+
+def _weekly(player_id="p", **stats):
+    return {player_id: WeeklyProjection(player_id=player_id, season=2026, week=10, stats=stats)}
+
+
+_AVERAGED = ("rec", "rec_yd", "rec_td")
+
+
+def test_average_weekly_averages_each_offense_stat():
+    out = projections.average_weekly(
+        _weekly(rec=6, rec_yd=80, bonus_rec_te=6),
+        _weekly(rec=4, rec_yd=60, rec_td=0.5),
+        stat_keys=_AVERAGED)
+
+    assert out["p"].stats == {"rec": 5, "rec_yd": 70, "rec_td": 0.25, "bonus_rec_te": 6}
+
+
+@pytest.mark.parametrize("sleeper, espn, expected", [
+    (_weekly(rec=6), {}, {"rec": 6}),
+    ({}, _weekly(rec=4), {"rec": 4}),
+    (_weekly(rec=6, bonus_rec_te=6), _weekly(rec=0, rec_yd=0), {"rec": 6, "bonus_rec_te": 6}),
+    (_weekly(rec=0, rec_yd=0), _weekly(rec=4), {"rec": 4}),
+])
+def test_average_weekly_uses_one_source_alone_when_only_it_projects(sleeper, espn, expected):
+    out = projections.average_weekly(sleeper, espn, stat_keys=_AVERAGED)
+
+    assert out["p"].stats == expected
+
+
+def test_average_weekly_leaves_kickers_and_defenses_alone():
+    """ESPN's reader never returns them."""
+    sleeper = {**_weekly("k", fgm=2), **_weekly("DEF", sack=3)}
+
+    out = projections.average_weekly(sleeper, _weekly(rec=4), stat_keys=_AVERAGED)
+
+    assert out["k"] == sleeper["k"]
+    assert out["DEF"] == sleeper["DEF"]
