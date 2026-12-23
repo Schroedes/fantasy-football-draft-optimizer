@@ -80,6 +80,32 @@ def test_fetch_gives_up_on_a_body_that_trickles_past_the_deadline():
             2026, 10, deadline_seconds=0.05, transport=_transport(trickle()))
 
 
+def test_fetch_gives_up_on_a_server_slow_to_answer():
+    """Nothing has arrived yet, so there is no body to time."""
+    def handler(request):
+        time.sleep(0.5)
+        return httpx.Response(200, content=b'{"players": []}')
+
+    started = time.monotonic()
+    with pytest.raises(httpx.ReadTimeout):
+        weekly_projections.fetch(
+            2026, 10, deadline_seconds=0.05, transport=httpx.MockTransport(handler))
+
+    assert time.monotonic() - started < 0.3
+
+
+def test_fetch_passes_on_the_requests_own_error():
+    error = httpx.ConnectError("no route")
+
+    def handler(request):
+        raise error
+
+    with pytest.raises(httpx.ConnectError) as raised:
+        weekly_projections.fetch(2026, 10, transport=httpx.MockTransport(handler))
+
+    assert raised.value is error
+
+
 def test_parse_reads_only_this_weeks_projection_row():
     raw = [_entry(9001, "W R", 3, [
         _row({"53": 90.0}, split=0, week=0),   # season projection
@@ -114,6 +140,17 @@ def test_parse_keeps_the_first_of_two_entries_matching_one_player():
     out = _parse(raw, profiles={"p_rb": _profile("p_rb", "Sam Runner", "RB")})
 
     assert out["p_rb"].stats == {"rush_yd": 70.0}
+
+    # An entry Sleeper knows by ESPN id beats a more owned one known only by name.
+    profiles = {"p_rb": _profile("p_rb", "Sam Runner", "RB")}
+    out = _parse(raw, espn_id_index={"p_rb": "2"}, profiles=profiles)
+
+    assert out["p_rb"].stats == {"rush_yd": 3.0}
+
+    # Even when it has no projection this week: the namesake's isn't his.
+    raw[1] = _entry(2, "Sam Runner", 2, [])
+
+    assert _parse(raw, espn_id_index={"p_rb": "2"}, profiles=profiles) == {}
 
 
 def test_parse_skips_kickers_and_entries_it_cannot_read():

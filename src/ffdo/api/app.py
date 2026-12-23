@@ -374,6 +374,7 @@ def create_app() -> FastAPI:
     # season view re-opened every few minutes to stay accurate.
     roster_count_caches: dict[str, _TTLCache] = {}
     weekly_proj_caches: dict[tuple[int, int], _TTLCache] = {}
+    espn_weekly_caches: dict[tuple[int, int], _TTLCache] = {}
     # A short TTL, not the 900s the other weekly-scoped cache above uses:
     # `schedule_mod.week_games` fetches Sleeper's ENTIRE season schedule
     # (unofficial, undocumented) and filters to this week client-side, so
@@ -402,6 +403,9 @@ def create_app() -> FastAPI:
     def _weekly_proj_cache_for(season: int, week: int) -> _TTLCache:
         return weekly_proj_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
 
+    def _espn_weekly_cache_for(season: int, week: int) -> _TTLCache:
+        return espn_weekly_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
+
     def _weekly_projections(
         sleeper: client_mod.SleeperClient, nfl, *,
         espn_id_index: dict, profiles: dict,
@@ -409,9 +413,26 @@ def create_app() -> FastAPI:
         """This week's projections: Sleeper's averaged with ESPN's, or
         whichever one answers. Raises Sleeper's error if neither does.
 
-        The result is cached even when a source failed, so an outage is not
-        waited for again on every page load.
+        The result is cached even when a source failed. ESPN's answer is also
+        cached on its own, failure included: with both sources down there is
+        no result to keep, and ESPN must not be waited for on every page load.
         """
+        def _load_espn() -> dict[str, models_mod.WeeklyProjection]:
+            log = logging.getLogger("ffdo.api")
+            try:
+                projected = espn_weekly_mod.parse(
+                    espn_weekly_mod.fetch(nfl.season, nfl.week), nfl.season, nfl.week,
+                    espn_id_index=espn_id_index, profiles=profiles)
+            except (httpx.HTTPError, RuntimeError, ValueError, KeyError,
+                    TypeError, AttributeError) as exc:
+                log.warning("weekly projections: ESPN failed for week %s (%s)",
+                            nfl.week, exc)
+                return {}
+            if not projected:
+                log.warning("weekly projections: ESPN had no usable projections "
+                            "for week %s", nfl.week)
+            return projected
+
         def _load() -> dict[str, models_mod.WeeklyProjection]:
             log = logging.getLogger("ffdo.api")
             from_sleeper, sleeper_error = {}, None
@@ -422,16 +443,7 @@ def create_app() -> FastAPI:
                 log.warning("weekly projections: Sleeper failed for week %s (%s)",
                             nfl.week, exc)
 
-            from_espn = {}
-            try:
-                from_espn = espn_weekly_mod.parse(
-                    espn_weekly_mod.fetch(nfl.season, nfl.week), nfl.season, nfl.week,
-                    espn_id_index=espn_id_index, profiles=profiles)
-            except (httpx.HTTPError, RuntimeError, ValueError, KeyError,
-                    TypeError, AttributeError) as exc:
-                log.warning("weekly projections: ESPN failed for week %s (%s)",
-                            nfl.week, exc)
-
+            from_espn = _espn_weekly_cache_for(nfl.season, nfl.week).get(_load_espn)
             if sleeper_error is not None and not from_espn:
                 raise sleeper_error
             return proj_mod.average_weekly(

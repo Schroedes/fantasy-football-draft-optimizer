@@ -642,3 +642,33 @@ def test_lineup_502s_when_neither_source_has_projections(monkeypatch, tmp_path, 
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
 
     assert res.status_code == 502
+
+
+def test_lineup_asks_espn_once_while_both_sources_are_down(monkeypatch, tmp_path):
+    calls = []
+
+    def _down(season, week):
+        calls.append((season, week))
+        raise httpx.ConnectError("ESPN is down")
+
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
+    _seed(monkeypatch, tmp_path, _tracked())
+    _without_sleeper_weekly_projections(monkeypatch)
+    client = TestClient(create_app())
+
+    statuses = [client.get("/api/leagues/sleeper:L1:2026/lineup").status_code
+                for _ in range(2)]
+
+    assert statuses == [502, 502]
+    assert calls == [(2026, 10)]
+
+
+def test_lineup_warns_when_espn_answers_with_nothing_usable(monkeypatch, tmp_path, caplog):
+    """A changed feed format would otherwise go unnoticed."""
+    _seed(monkeypatch, tmp_path, _tracked())
+    _espn_weekly(monkeypatch, [{"player": {"id": 1, "renamed": True}}])
+
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+
+    assert res.status_code == 200
+    assert "ESPN had no usable projections for week 10" in caplog.text

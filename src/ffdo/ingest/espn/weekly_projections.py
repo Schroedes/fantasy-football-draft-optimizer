@@ -8,6 +8,7 @@ defenses stay on Sleeper.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -46,26 +47,42 @@ def fetch(
 ) -> list[dict]:
     """ESPN's `players` list for one week, most owned first.
 
-    One attempt, no retries: the caller has Sleeper to fall back on. httpx's
-    own timeout covers each network wait, not the whole download, so the body
-    is streamed and the total time checked as it arrives.
+    One attempt, no retries: the caller has Sleeper to fall back on. Raises
+    `httpx.ReadTimeout` after `deadline_seconds` in total. httpx's own timeout
+    covers each network wait separately, so the download runs in a thread
+    that is only waited for that long.
     """
     url = (f"{BASE}/seasons/{season}/segments/0/leaguedefaults/3"
            f"?scoringPeriodId={week}&view=kona_player_info")
     headers = {"User-Agent": _USER_AGENT, "X-Fantasy-Filter": _FILTER}
     give_up_at = time.monotonic() + deadline_seconds
-    body = bytearray()
-    with httpx.Client(timeout=deadline_seconds, transport=transport) as client:
-        with client.stream("GET", url, headers=headers) as response:
-            response.raise_for_status()
-            for chunk in response.iter_bytes():
-                body += chunk
-                if time.monotonic() > give_up_at:
-                    raise httpx.ReadTimeout(
-                        f"ESPN took more than {deadline_seconds}s to answer",
-                        request=response.request)
+    too_slow = f"ESPN took more than {deadline_seconds}s to answer"
+    outcome: dict[str, Any] = {}
 
-    payload = json.loads(body)
+    def _download() -> None:
+        try:
+            body = bytearray()
+            with httpx.Client(timeout=deadline_seconds, transport=transport) as client:
+                with client.stream("GET", url, headers=headers) as response:
+                    response.raise_for_status()
+                    for chunk in response.iter_bytes():
+                        body += chunk
+                        # Stops a download nobody is waiting for any more.
+                        if time.monotonic() > give_up_at:
+                            raise httpx.ReadTimeout(too_slow, request=response.request)
+            outcome["body"] = body
+        except BaseException as exc:    # raised again by the caller's thread
+            outcome["error"] = exc
+
+    download = threading.Thread(target=_download, daemon=True)
+    download.start()
+    download.join(deadline_seconds)
+    if download.is_alive():
+        raise httpx.ReadTimeout(too_slow)
+    if "error" in outcome:
+        raise outcome["error"]
+
+    payload = json.loads(outcome["body"])
     players = payload.get("players") if isinstance(payload, dict) else None
     if not isinstance(players, list):
         raise RuntimeError("ESPN's weekly projections have no players list")
@@ -98,7 +115,7 @@ def parse(
     espn_id_index: Mapping[str, str],
     profiles: Mapping[str, PlayerProfile],
 ) -> dict[str, WeeklyProjection]:
-    """Projections from `fetch`'s players, keyed by Sleeper id. Entries
+    """Projections from `fetch`'s players, keyed by Sleeper id. Players
     without a readable projection for this week are left out."""
     players = [entry["player"] for entry in raw
                if isinstance(entry, dict) and isinstance(entry.get("player"), dict)]
@@ -108,17 +125,23 @@ def parse(
     pool = {
         espn_id: identity
         for espn_id, identity in crosswalk.parse_player_pool(players).items()
-        if espn_id in stats_by_espn_id and identity[1] in _POSITIONS}
+        if identity[1] in _POSITIONS}
     # Most of the pool is free agents nobody asked about, so a missing match
     # is not worth a warning each.
     matched = crosswalk.build(
         espn_id_index, profiles, pool, log_unmatched=False).espn_to_sleeper
 
-    out: dict[str, WeeklyProjection] = {}
-    for espn_id, sleeper_id in matched.items():
-        # ESPN lists the most owned first, so the first entry to claim a
-        # player is the likelier match.
-        out.setdefault(sleeper_id, WeeklyProjection(
+    # One entry per player: the one Sleeper knows by ESPN id, else the most
+    # owned (ESPN lists those first) of those matching by name. Entries with no
+    # projection compete too, so a namesake's can't stand in for a player's own.
+    known_ids = set(espn_id_index.values())
+    espn_id_for: dict[str, str] = {}
+    for espn_id in sorted(matched, key=lambda espn_id: espn_id not in known_ids):
+        espn_id_for.setdefault(matched[espn_id], espn_id)
+
+    return {
+        sleeper_id: WeeklyProjection(
             player_id=sleeper_id, season=season, week=week,
-            stats=stats_by_espn_id[espn_id]))
-    return out
+            stats=stats_by_espn_id[espn_id])
+        for sleeper_id, espn_id in espn_id_for.items()
+        if espn_id in stats_by_espn_id}
