@@ -1298,13 +1298,12 @@ def create_app() -> FastAPI:
         this point is provider-specific fetching; everything from here down
         is the same code for Sleeper and ESPN, because both branches have
         already normalized to `RosterEntry` + Sleeper player ids."""
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         # THE FROZEN SEAM (see engine/ros_value.py): sub-project #4 swaps the
         # body of `roster_value` for a real multi-year model and keeps its
         # call shape (reached through `player_values`). Nothing here may reach
         # inside it.
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week, history=history)
 
         # Warms the `needs_attention` signal the `/api/leagues` switcher
@@ -1777,9 +1776,8 @@ def create_app() -> FastAPI:
 
         through_week = _through_week(nfl)
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week)
         return rosters, valued, profiles
 
@@ -1868,9 +1866,8 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week)
 
         side_a = payload.get("side_a") or {}
@@ -2012,9 +2009,8 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week)
 
         picks_by_owner: dict[int, list] = {}
@@ -2102,9 +2098,8 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week)
         free_agent_ids = waiver_value_mod.free_agents(set(profiles.keys()), rosters)
 
@@ -2220,7 +2215,7 @@ def create_app() -> FastAPI:
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
         all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week)
 
         standings_rank = _standings_rank(rosters)
@@ -2357,7 +2352,8 @@ def create_app() -> FastAPI:
                     budgets = waivers_mod.remaining_budget(claims, waiver_budget=waiver_budget)
                     your_remaining = budgets.get(lg.roster_id, waiver_budget)
                 waiver_recs = waiver_value_mod.recommend_adds(
-                    free_agent_ids, you.player_ids, valued, profiles, lg,
+                    free_agent_ids, waiver_value_mod.droppable_player_ids(you),
+                    valued, profiles, lg,
                     FAAB_BID_CURVE if is_faab else None, your_remaining)
                 waiver_recs_count = len(waiver_recs)
             except (httpx.HTTPError, RuntimeError):
@@ -2552,9 +2548,8 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
-            lg, all_pids, season_proj=proj_anchor, profiles=profiles,
+            lg, season_proj=proj_anchor, profiles=profiles,
             actuals=actuals, through_week=through_week)
 
         # A trade can be years old -- a player long since dropped/traded
@@ -2685,18 +2680,16 @@ def create_app() -> FastAPI:
         if you is None:
             return {"remaining_budget": waiver_budget, "recommendations": []}
 
-        # The ESPN player pool (crosswalked), not the full Sleeper
-        # universe `_load_trade_targets_context` uses for Sleeper --
-        # ESPN's own free-agent pool is scoped to whoever ESPN's league
-        # itself doesn't have owned, which the crosswalk's key set already
-        # reflects.
+        # Only players in the ESPN player pool (crosswalked) can be
+        # recommended, not the full Sleeper universe the Sleeper branch
+        # uses. This limits who can be added, not who is valued.
         all_player_ids = set(cw.espn_to_sleeper.values())
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
         valued = player_values_mod.rest_of_season_values(
-            lg, set(you.player_ids) | free_agent_ids, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, through_week=through_week)
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=actuals, through_week=through_week)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
@@ -2794,8 +2787,8 @@ def create_app() -> FastAPI:
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
         valued = player_values_mod.rest_of_season_values(
-            lg, set(you.player_ids) | free_agent_ids, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, through_week=through_week)
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=actuals, through_week=through_week)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,

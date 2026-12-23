@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from ffdo.domain.constants import DYNASTY_AGE_CURVE, SEASON_LENGTH
 from ffdo.domain.models import (
@@ -20,7 +20,6 @@ def season_weeks(season: int) -> int:
 
 def rest_of_season_values(
     lg: TrackedLeague,
-    player_ids: Iterable[str],
     *,
     season_proj: Mapping[str, SeasonProjection],
     profiles: Mapping[str, PlayerProfile],
@@ -28,12 +27,14 @@ def rest_of_season_values(
     through_week: int,
     history: Mapping[str, Sequence[SeasonStatLine]] | None = None,
 ) -> dict[str, ValuedPlayer]:
-    """Value over replacement for `player_ids` in league `lg`, after
-    `through_week` scored weeks. The age curve applies only when the caller
-    supplies `history`."""
+    """Value over replacement in league `lg`, after `through_week` scored
+    weeks, for every player in `season_proj` who has a profile. Replacement
+    level depends on who is in the pool, so it is always the whole league and
+    its free agents: a player is worth the same on every screen. The age
+    curve applies only when the caller supplies `history`."""
     # Looked up on the module at call time, so tests can monkeypatch it.
     return ros_value_mod.roster_value(
-        player_ids, lg,
+        season_proj, lg,
         resolved_format=lg.resolved_format,
         season_proj=season_proj,
         profiles=profiles,

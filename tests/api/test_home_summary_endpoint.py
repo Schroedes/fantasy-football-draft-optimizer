@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
 
-import pytest
 from fastapi.testclient import TestClient
 
 from ffdo.api import app as app_mod
 from ffdo.api.app import create_app
 from ffdo.api.store import LeagueStore
 from ffdo.domain.models import ProviderCredential
+from ffdo.engine import waiver_value
 from ffdo.ingest.client import V1
 
 from tests.api.test_app import _recording_espn_client
@@ -306,36 +306,6 @@ class _FaabClient(_FakeClient):
         return super().get_json(url, *a, **k)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Pre-existing bug, discovered while writing this test (not part of "
-        "this task's caching fix): _load_trade_targets_context computes "
-        "`valued` from all_pids = {pid for r in rosters for pid in "
-        "r.player_ids} -- ONLY rostered players, never free agents. "
-        "get_home_summary's FAAB branch then calls "
-        "waiver_value_mod.recommend_adds(free_agent_ids, ..., valued, ...), "
-        "which looks up `valued.get(fa_id)` for each free agent and skips "
-        "any id not present -- so it always skips every one of them. "
-        "Verified empirically: with a genuine free-agent surplus fixture "
-        "(a strongly-projected unrostered WR), `p_fa_wr in valued` is False "
-        "and `flags` comes back {} every time. This is a real, "
-        "already-in-production bug (the home-summary waiver flag can never "
-        "fire), and it also defeats trade_targets.suggest_for_team's "
-        "free-agent 'sweetener' logic (its `pid in valued` check at "
-        "trade_targets.py's `valued_fas = [pid for pid in free_agent_ids if "
-        "pid in valued]`) for the same reason -- so this is a shared-helper "
-        "bug, not something local to home-summary. Fixing it safely is "
-        "nontrivial: naively unioning free agents into "
-        "_load_trade_targets_context's all_pids would change the "
-        "replacement-level computation ros_value.roster_value derives from "
-        "that same player_ids set, shifting VOR for every rostered player "
-        "too and risking every numeric assertion in the trade-targets test "
-        "suite -- out of scope for this task. Left as xfail(strict=True) so "
-        "a real fix flips this test to an unexpected pass, forcing it to "
-        "be un-xfailed rather than silently staying stale."
-    ),
-)
 def test_home_summary_reports_a_real_waiver_add_flag_for_a_faab_league(monkeypatch, tmp_path):
     store = LeagueStore(tmp_path / "ffdo.db")
     store.upsert(_faab_tracked())
@@ -373,3 +343,26 @@ def test_home_summary_omits_waiver_flag_when_the_claims_fetch_fails(monkeypatch,
     res = client.get("/api/leagues/sleeper:L1:2026/home-summary")
     assert res.status_code == 200
     assert "waiver_adds" not in res.json()["flags"]
+
+
+def test_home_summary_excludes_reserve_and_taxi_players_from_drop_candidates(
+        monkeypatch, tmp_path):
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(fmt="redraft"))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    resp = _base_resp(rosters=[
+        {**_ROSTERS[0], "reserve": ["p_rb"], "taxi": ["p_wr"]}, _ROSTERS[1]])
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", lambda *a, **k: _FakeClient(resp))
+
+    captured = {}
+    real_recommend_adds = waiver_value.recommend_adds
+
+    def _spy(free_agent_ids, your_roster_ids, *args, **kwargs):
+        captured["your_roster_ids"] = list(your_roster_ids)
+        return real_recommend_adds(free_agent_ids, your_roster_ids, *args, **kwargs)
+
+    monkeypatch.setattr(waiver_value, "recommend_adds", _spy)
+
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/home-summary")
+    assert res.status_code == 200
+    assert captured["your_roster_ids"] == ["p_qb"]
