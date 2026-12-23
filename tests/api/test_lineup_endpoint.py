@@ -209,6 +209,39 @@ def test_lineup_missed_row_when_current_starters_team_already_locked(monkeypatch
     # `optimal_slots` picks p_rb3 for the dedicated RB slot. Since the
     # CURRENT starter's (p_rb's) team already locked, this must read as
     # "missed", not "suggested_swap" -- the user can no longer bench p_rb.
+    # No FLEX in this league: with one open, p_rb3 could simply go there
+    # (see the next test).
+    extended_players = {**_PLAYERS, "p_rb3": {
+        "first_name": "R", "last_name": "B3", "position": "RB", "team": "AAA",
+        "age": 22, "years_exp": 0, "active": True,
+    }}
+    custom_rosters = [
+        {"roster_id": 1, "owner_id": "U1",
+         "players": ["p_qb", "p_rb", "p_wr", "p_rb3"],
+         "starters": ["p_qb", "p_rb", "p_wr"],
+         "settings": {"wins": 6, "losses": 3, "fpts": 1284, "fpts_decimal": 0,
+                      "fpts_against": 1244, "fpts_against_decimal": 0}},
+    ]
+    extended_proj = _WEEKLY_PROJ + [
+        {"player_id": "p_rb3", "stats": {"rush_yd": 200.0, "rush_td": 2.0}},
+    ]
+    _seed(monkeypatch, tmp_path, _tracked(
+        roster_positions=("QB", "RB", "WR", "BN", "BN")), extra={
+        f"{V1}/league/L1/rosters": custom_rosters,
+        f"{V1}/players/nfl": extended_players,
+        f"{PROJECTIONS}/2026/10": extended_proj,
+    })
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+    body = res.json()
+    rb_row = next(d for d in body["diff"] if d["slot_label"] == "RB")
+    assert rb_row["status"] == "missed"
+    assert rb_row["current"]["player_id"] == "p_rb"
+    assert rb_row["optimal"]["player_id"] == "p_rb3"
+
+
+def test_lineup_uses_an_open_flex_when_the_starter_ahead_of_him_is_locked(monkeypatch, tmp_path):
+    # Same locked p_rb and better p_rb3, but FLEX is empty: nobody has to
+    # be benched, so the upgrade is still available.
     extended_players = {**_PLAYERS, "p_rb3": {
         "first_name": "R", "last_name": "B3", "position": "RB", "team": "AAA",
         "age": 22, "years_exp": 0, "active": True,
@@ -230,11 +263,9 @@ def test_lineup_missed_row_when_current_starters_team_already_locked(monkeypatch
     })
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
     body = res.json()
-    rb_row = next(d for d in body["diff"] if d["slot_label"] == "RB")
-    assert rb_row["status"] == "missed"
-    assert rb_row["current"]["player_id"] == "p_rb"
-    assert rb_row["optimal"]["player_id"] == "p_rb3"
-
+    changes = [d for d in body["diff"] if d["status"] != "match"]
+    assert [(d["slot_label"], d["status"], d["current"], d["optimal"]["player_id"])
+            for d in changes] == [("FLEX", "suggested_swap", None, "p_rb3")]
 
 def test_lineup_never_recommends_another_teams_player(monkeypatch, tmp_path):
     """`weekly_value`'s VOR/replacement-level math legitimately needs the

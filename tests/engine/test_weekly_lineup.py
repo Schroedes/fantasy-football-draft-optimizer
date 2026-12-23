@@ -271,20 +271,10 @@ def test_diff_match_for_permutation_equivalent_lineup_not_offsetting_swaps():
 
 
 def test_diff_never_suggests_bringing_in_a_player_already_starting_elsewhere():
-    """`optimal_slots` solves for the single best overall arrangement, which
-    can reassign an already-started player to a DIFFERENT slot than the one
-    they currently occupy (e.g. the current RB-slot starter is actually the
-    correct FLEX pick once a stronger bench RB claims the dedicated slot).
-    `diff` must not report that reassignment as its own "suggested_swap" --
-    the player isn't sitting on the bench, so there's nothing to "bring in"
-    for that slot in isolation; only the one real bench-sourced upgrade
-    (the dedicated RB slot below) should be actionable.
-
-    Same player/value setup as
-    `test_optimal_slots_flex_takes_the_best_remaining_eligible_player`:
-    `optimal_slots` assigns RB -> p_rb_hi, FLEX -> p_rb_mid. The CURRENT
-    lineup instead has p_rb_mid in the dedicated RB slot and a WR in FLEX,
-    with p_rb_hi still on the bench.
+    """`optimal_slots` can list a current starter in a different slot (here
+    p_rb_mid moves from RB to FLEX once p_rb_hi claims RB). He isn't on the
+    bench, so he must never be the player to "bring in", nor the one to sit:
+    the WR in FLEX is the only starter who doesn't belong.
     """
     profiles = {"p_rb_hi": _profile("p_rb_hi", "RB"), "p_rb_mid": _profile("p_rb_mid", "RB"),
                "p_rb_lo": _profile("p_rb_lo", "RB"), "p_wr": _profile("p_wr", "WR")}
@@ -305,13 +295,14 @@ def test_diff_never_suggests_bringing_in_a_player_already_starting_elsewhere():
                               valued, profiles, league)
 
     rb_row, flex_row = rows
-    assert rb_row.status == "suggested_swap"
+    assert rb_row.status == "match"
     assert rb_row.current_player_id == "p_rb_mid"
-    assert rb_row.optimal_player_id == "p_rb_hi"
+    assert rb_row.optimal_player_id is None
 
-    # p_rb_mid is already starting (at RB) -- FLEX must not "suggest" him.
-    assert flex_row.status == "match"
-    assert flex_row.optimal_player_id is None
+    assert flex_row.status == "suggested_swap"
+    assert flex_row.current_player_id == "p_wr"
+    assert flex_row.optimal_player_id == "p_rb_hi"
+    assert flex_row.delta == 10.0
 
 
 def test_diff_match_when_no_eligible_replacement_exists_at_all():
@@ -405,3 +396,81 @@ def test_diff_fills_an_empty_slot_with_a_replacement_level_player():
     rows = weekly_lineup.diff((None,), {0: "p_rb"}, frozenset(), valued, profiles, league)
     assert rows[0].status == "suggested_swap"
     assert rows[0].delta == 8.0
+
+
+def _swaps(slots, points, current, locked=()):
+    """Diff rows that aren't "match", as (slot, status, out, in, gain).
+
+    Player ids start with their position ("wr_a"); each plays for a team
+    named after himself, so `locked` is a list of player ids.
+    """
+    profiles = {pid: _profile(pid, pid.split("_")[0].upper(), team=pid) for pid in points}
+    weekly_points = {pid: _proj(pid, 10, rec_yd=p * 10) for pid, p in points.items()}
+    league = _League(starting_slots=slots)
+    valued = _valued_from(profiles, weekly_points, league)
+    rows = weekly_lineup.diff(current, weekly_lineup.optimal_slots(valued, league),
+                              frozenset(locked), valued, profiles, league)
+    assert [r.current_player_id for r in rows] == list(current)
+    return [(r.slot_label, r.status, r.current_player_id, r.optimal_player_id, r.delta)
+            for r in rows if r.status != "match"]
+
+
+def test_diff_finds_an_upgrade_when_the_best_starter_sits_in_flex():
+    """The best lineup lists wr_a at WR and wr_c at FLEX, but wr_a can stay
+    in FLEX: the only real change is wr_c in for wr_b."""
+    points = {"wr_a": 15.0, "wr_b": 10.0, "wr_c": 12.0}
+    assert _swaps(("WR", "FLEX"), points, ("wr_b", "wr_a")) == [
+        ("WR", "suggested_swap", "wr_b", "wr_c", 2.0)]
+
+
+def test_diff_finds_an_upgrade_when_the_best_starter_sits_in_superflex():
+    points = {"qb_a": 20.0, "qb_b": 14.0, "qb_c": 17.0, "wr_a": 11.0}
+    assert _swaps(("QB", "WR", "SUPER_FLEX"), points, ("qb_b", "wr_a", "qb_a")) == [
+        ("QB", "suggested_swap", "qb_b", "qb_c", 3.0)]
+
+
+def test_diff_reports_an_upgrade_that_only_fits_if_a_starter_moves():
+    """qb_b can only play SUPER_FLEX, so wr_a has to move to WR and wr_b is
+    the one benched. The gain is the whole reshuffle's: 12 - 10, not 12 - 15."""
+    points = {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0, "wr_b": 10.0}
+    assert _swaps(("QB", "WR", "SUPER_FLEX"), points, ("qb_a", "wr_b", "wr_a")) == [
+        ("SUPER_FLEX", "suggested_swap", "wr_a", "qb_b", 2.0)]
+
+
+def test_diff_reports_a_reshuffle_as_missed_when_the_starter_who_must_move_is_locked():
+    points = {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0, "wr_b": 10.0}
+    assert _swaps(("QB", "WR", "SUPER_FLEX"), points, ("qb_a", "wr_b", "wr_a"),
+                  locked=["wr_a"]) == [("WR", "missed", "wr_b", "qb_b", 2.0)]
+
+
+def test_diff_still_suggests_a_direct_swap_around_a_locked_starter():
+    points = {"wr_a": 15.0, "wr_b": 10.0, "wr_c": 12.0}
+    assert _swaps(("WR", "FLEX"), points, ("wr_b", "wr_a"), locked=["wr_a"]) == [
+        ("WR", "suggested_swap", "wr_b", "wr_c", 2.0)]
+
+
+def test_diff_never_suggests_a_bench_player_whose_game_has_started():
+    points = {"wr_a": 15.0, "wr_b": 10.0}
+    assert _swaps(("WR",), points, ("wr_b",), locked=["wr_a"]) == [
+        ("WR", "missed", "wr_b", "wr_a", 5.0)]
+
+
+def test_diff_pairs_each_incoming_player_with_a_different_benched_one():
+    points = {"wr_a": 15.0, "wr_b": 9.0, "wr_c": 4.0, "wr_d": 13.0, "wr_e": 10.0}
+    swaps = _swaps(("WR", "WR", "FLEX"), points, ("wr_b", "wr_c", "wr_a"))
+    assert sum(gain for *_, gain in swaps) == 10.0
+    assert {(out, new) for _, _, out, new, _ in swaps} == {("wr_c", "wr_d"), ("wr_b", "wr_e")}
+
+
+def test_diff_credits_each_gain_to_the_row_it_belongs_to():
+    points = {"qb_a": 18.0, "qb_b": 13.0, "wr_a": 17.0, "te_a": 1.0}
+    assert _swaps(("SUPER_FLEX", "QB"), points, ("te_a", "qb_b")) == [
+        ("SUPER_FLEX", "suggested_swap", "te_a", "wr_a", 16.0),
+        ("QB", "suggested_swap", "qb_b", "qb_a", 5.0)]
+
+
+def test_diff_fills_two_empty_slots_when_only_one_order_fits_both():
+    points = {"qb_a": 20.0, "te_a": 9.0}
+    assert _swaps(("SUPER_FLEX", "QB"), points, (None, None)) == [
+        ("SUPER_FLEX", "suggested_swap", None, "te_a", 9.0),
+        ("QB", "suggested_swap", None, "qb_a", 20.0)]
