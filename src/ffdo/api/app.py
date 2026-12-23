@@ -118,6 +118,38 @@ def _active_only(points: dict[str, float], profiles: dict) -> dict[str, float]:
     return {pid: pts for pid, pts in points.items() if profiles[pid].active}
 
 
+def _adp_formats(league) -> tuple[str, ...]:
+    """Sleeper's redraft ADP columns for this league, closest format first.
+
+    A league that can start two quarterbacks drafts them far earlier, which
+    matters more than its reception scoring, so "2qb" leads there.
+    """
+    rec = league.scoring_settings.get("rec", 0.0)
+    if rec >= 0.75:
+        by_scoring = ("ppr", "half_ppr", "std")
+    elif rec >= 0.25:
+        by_scoring = ("half_ppr", "ppr", "std")
+    else:
+        by_scoring = ("std", "half_ppr", "ppr")
+    slots = league.starting_slots
+    two_qb = "SUPER_FLEX" in slots or slots.count("QB") >= 2
+    return ("2qb", *by_scoring) if two_qb else by_scoring
+
+
+def _adp_means(adp_data: dict, league) -> dict[str, float]:
+    """player_id -> ADP in the league's format, or in the next closest format
+    for a player that format doesn't rank (Sleeper sends 999 for "no ADP").
+    In practice only late picks need the fallback: the narrower columns
+    simply stop sooner."""
+    formats = _adp_formats(league)
+    means = {}
+    for pid, market in adp_data.items():
+        adp = next((market.adp[f] for f in formats if market.adp.get(f, 999) < 999), None)
+        if adp is not None:
+            means[pid] = adp
+    return means
+
+
 # nflverse's free schedule file: every game since 1999, about 2 MB.
 _SCHEDULE_CSV_URL = (
     "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv")
@@ -1064,8 +1096,7 @@ def create_app() -> FastAPI:
             from ffdo.engine import market
             from ffdo.engine import snake_plan as snake_plan_mod
             available = {pid for pid in valued if pid not in state.drafted_player_ids()}
-            adp_means = {pid: a.adp["half_ppr"] for pid, a in adp_data.items()
-                        if a.adp.get("half_ppr", 999) < 999}
+            adp_means = _adp_means(adp_data, lg)
             picks_until = lg.num_teams  # conservative: one full round
             survival = market.simulate_survival(adp_means, available, picks_until)
             _DRAFT_SURVIVAL_CACHE.setdefault(state.draft_id, {}).update(survival)
