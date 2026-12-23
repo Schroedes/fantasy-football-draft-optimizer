@@ -20,6 +20,7 @@ this fixture exists to remove.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from ffdo.api import app as app_mod
@@ -29,3 +30,12 @@ from ffdo.api.store import LeagueStore
 @pytest.fixture(autouse=True)
 def _isolated_store(monkeypatch, tmp_path):
     monkeypatch.setattr(app_mod, "_STORE", LeagueStore(tmp_path / "ffdo.db"))
+
+
+@pytest.fixture(autouse=True)
+def _no_live_schedule_fetch(monkeypatch):
+    """The season view loads bye weeks from nflverse. Tests must not reach the
+    network, so by default the source is "down" and the built-in table is used."""
+    def _down():
+        raise httpx.ConnectError("network is off in tests")
+    monkeypatch.setattr(app_mod, "_fetch_schedule_csv", _down)

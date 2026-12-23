@@ -156,13 +156,20 @@ function cardHtml(lg) {
 
   const rosterRows = (d.starters || []).map(s => {
     const isSwap = s.status === "suggested_swap";
-    const nameHtml = isSwap
+    // Some changes only work if a starter also changes slots, so those spell
+    // out every step instead of "A -> B".
+    const isReshuffle = isSwap && s.moves.length > 0;
+    const steps = isReshuffle
+      ? [`${s.swap_to} in`, ...s.moves.map(m => `${m.name} to ${slotDisplay(m.to_slot)}`),
+         ...(s.benched ? [`${s.benched} sits`] : [])]
+      : [];
+    const nameHtml = isReshuffle ? escapeHtml(steps.join(", ")) : isSwap
       ? `${escapeHtml(s.name || "empty")} &rarr; ${escapeHtml(s.swap_to || "")}`
       : escapeHtml(s.name || "empty");
-    return `<div class="home-roster-row${isSwap ? " swap-out" : ""}">
+    return `<div class="home-roster-row${isReshuffle ? " reshuffle" : isSwap ? " swap-out" : ""}">
       <span class="pos">${escapeHtml(slotDisplay(s.slot_label))}</span>
       <span class="nm">${nameHtml}</span>
-      <span class="val">${s.status === "match" || isSwap ? s.value.toFixed(1) : ""}</span>
+      <span class="val">${s.status === "match" || (isSwap && !isReshuffle) ? s.value.toFixed(1) : ""}</span>
     </div>`;
   }).join("");
 

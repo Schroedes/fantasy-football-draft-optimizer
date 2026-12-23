@@ -31,6 +31,30 @@ def test_lineup_metric_sums_points_left_on_the_bench_when_not_followed():
     assert result["points_left_on_bench"] == 8.0
 
 
+def _points_left(recommended, actual, points):
+    outcome = scorecard.LineupOutcome(
+        season=2026, week=1, recommended=recommended, actual=actual, followed="none")
+    stats = {pid: {"rec_yd": p * 10} for pid, p in points.items()}
+    return scorecard.lineup_metric(
+        [outcome], {(2026, 1): stats}, {"rec_yd": 0.1})["points_left_on_bench"]
+
+
+def test_lineup_metric_compares_lineup_totals_so_a_moved_starter_is_not_a_gain():
+    """wr_a starts either way: only qb_b (12) for wr_b (10) was on offer."""
+    assert _points_left({0: "wr_a", 1: "qb_b"}, ("wr_b", "wr_a"),
+                        {"wr_a": 15.0, "wr_b": 10.0, "qb_b": 12.0}) == 2.0
+
+
+def test_lineup_metric_advice_that_turned_out_worse_leaves_no_points():
+    assert _points_left({0: "p_new"}, ("p_old",), {"p_new": 5.0, "p_old": 9.0}) == 0.0
+
+
+def test_lineup_metric_ignores_slots_with_no_recommendation():
+    """Rows saved by older versions hold None where nobody better existed."""
+    assert _points_left({0: None, 1: "p_new"}, ("p_kept", "p_old"),
+                        {"p_kept": 7.0, "p_new": 9.0, "p_old": 4.0}) == 5.0
+
+
 def test_lineup_metric_fully_followed_weeks_contribute_no_points_left():
     outcomes = [
         scorecard.LineupOutcome(

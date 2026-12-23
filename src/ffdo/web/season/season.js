@@ -270,17 +270,35 @@ function renderLineup() {
     ? `Week ${d.nfl_week.week} — locked, review below`
     : `Week ${d.nfl_week.week} lineup — ${d.swaps_suggested} swap${d.swaps_suggested === 1 ? "" : "s"} suggested`;
 
+  // Starters who sit because of a change shown in another slot's row. Without
+  // this their own row would look like nothing happens to them.
+  const sitting = new Set(d.diff
+    .filter(row => row.status === "suggested_swap" && row.moves.length && row.benched)
+    .map(row => row.benched.player_id));
+
   const rows = d.diff.map(row => {
     const slot = `<span class="slot-chip">${escapeHtml(slotDisplay(row.slot_label))}</span>`;
     if (row.status === "match") {
+      const sits = row.current && sitting.has(row.current.player_id);
       const cur = row.current
-        ? `${escapeHtml(row.current.name)} <span class="lineup-team">${escapeHtml(row.current.team || "")}</span> &middot; ${row.current.value}`
+        ? `<span class="${sits ? "lineup-bench-out" : ""}">${escapeHtml(row.current.name)}</span> <span class="lineup-team">${escapeHtml(row.current.team || "")}</span> &middot; ${row.current.value}`
         : `<span class="lineup-team">empty</span>`;
       return `<div class="lineup-row lineup-match">${slot}<span class="lineup-current">${cur}</span></div>`;
     }
     const curName = row.current ? escapeHtml(row.current.name) : "empty";
     const optName = row.optimal ? escapeHtml(row.optimal.name) : "";
     const sign = row.delta > 0 ? "+" : "";
+    if (row.status === "suggested_swap" && row.moves.length) {
+      // The gain needs every step, so list them all rather than "A -> B".
+      const steps = row.moves.map(m =>
+        `${escapeHtml(m.name)} moves to ${escapeHtml(slotDisplay(m.to_slot))}`);
+      if (row.benched) steps.push(`${escapeHtml(row.benched.name)} sits`);
+      return `<div class="lineup-row lineup-swap">
+        ${slot}
+        <span><span class="lineup-optimal">${optName} in</span>, ${steps.join(", ")}</span>
+        <span class="lineup-delta">${sign}${row.delta} pts</span>
+      </div>`;
+    }
     if (row.status === "suggested_swap") {
       return `<div class="lineup-row lineup-swap">
         ${slot}

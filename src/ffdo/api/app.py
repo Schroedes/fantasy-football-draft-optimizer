@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 import time
@@ -20,6 +22,7 @@ from ffdo.api.lineup_ledger import LineupLedger
 from ffdo.api.store import LeagueStore
 from ffdo.api.trade_ledger import TradeLedger
 from ffdo.api.waiver_ledger import WaiverLedger
+from ffdo.domain.constants import NFL_BYE_WEEKS
 from ffdo.domain.models import NON_STARTING_SLOTS, DiscoveredLeague, TrackedLeague
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -115,6 +118,94 @@ def _active_only(points: dict[str, float], profiles: dict) -> dict[str, float]:
     return {pid: pts for pid, pts in points.items() if profiles[pid].active}
 
 
+def _moves_json(row, league, profiles: dict) -> list[dict]:
+    """The starters who change slots to make a lineup suggestion fit."""
+    return [{"player_id": pid,
+             "name": profiles[pid].full_name if pid in profiles else pid,
+             "to_slot": league.starting_slots[slot]}
+            for pid, slot in row.moves]
+
+
+def _adp_formats(league) -> tuple[str, ...]:
+    """Sleeper's redraft ADP columns for this league, closest format first.
+
+    A league that can start two quarterbacks drafts them far earlier, which
+    matters more than its reception scoring, so "2qb" leads there.
+    """
+    rec = league.scoring_settings.get("rec", 0.0)
+    if rec >= 0.75:
+        by_scoring = ("ppr", "half_ppr", "std")
+    elif rec >= 0.25:
+        by_scoring = ("half_ppr", "ppr", "std")
+    else:
+        by_scoring = ("std", "half_ppr", "ppr")
+    slots = league.starting_slots
+    two_qb = "SUPER_FLEX" in slots or slots.count("QB") >= 2
+    return ("2qb", *by_scoring) if two_qb else by_scoring
+
+
+def _adp_means(adp_data: dict, league) -> dict[str, float]:
+    """player_id -> ADP in the league's format, or in the next closest format
+    for a player that format doesn't rank (Sleeper sends 999 for "no ADP").
+    Nearly all of those are late picks: the narrower columns simply stop
+    sooner."""
+    formats = _adp_formats(league)
+    means = {}
+    for pid, market in adp_data.items():
+        adp = next((market.adp[f] for f in formats if market.adp.get(f, 999) < 999), None)
+        if adp is not None:
+            means[pid] = adp
+    return means
+
+
+# nflverse's free schedule file: every game since 1999, about 2 MB.
+_SCHEDULE_CSV_URL = (
+    "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv")
+
+# The only current team nflverse abbreviates differently from Sleeper.
+_NFLVERSE_TO_SLEEPER_TEAM = {"LA": "LAR"}
+
+
+def _fetch_schedule_csv() -> str:
+    res = httpx.get(_SCHEDULE_CSV_URL, follow_redirects=True, timeout=10.0)
+    res.raise_for_status()
+    return res.text
+
+
+def _parse_bye_weeks(schedule_csv: str, season: int) -> dict[str, int]:
+    """Sleeper team abbreviation -> bye week, from nflverse's schedule file.
+
+    Raises ValueError unless all 32 teams have exactly one week off: a
+    missing or half-published season must not turn into invented byes.
+    """
+    weeks_played: dict[str, set[int]] = {}
+    for row in csv.DictReader(io.StringIO(schedule_csv)):
+        if row.get("season") != str(season) or row.get("game_type") != "REG":
+            continue
+        for team in (row["home_team"], row["away_team"]):
+            team = _NFLVERSE_TO_SLEEPER_TEAM.get(team, team)
+            weeks_played.setdefault(team, set()).add(int(row["week"]))
+
+    season_weeks = set(range(1, max((max(w) for w in weeks_played.values()), default=0) + 1))
+    weeks_off = {team: season_weeks - played for team, played in weeks_played.items()}
+    if len(weeks_off) != 32 or any(len(off) != 1 for off in weeks_off.values()):
+        raise ValueError(f"incomplete {season} schedule ({len(weeks_off)} teams)")
+    return {team: off.pop() for team, off in weeks_off.items()}
+
+
+def _load_bye_weeks(season: int) -> dict[str, int]:
+    """Byes are display-only, so a schedule that can't be fetched or read
+    falls back to the table in `domain.constants` rather than failing the
+    request. A season in neither has no byes to show."""
+    try:
+        return _parse_bye_weeks(_fetch_schedule_csv(), season)
+    except (httpx.HTTPError, csv.Error, KeyError, TypeError, ValueError) as exc:
+        logging.getLogger("ffdo.api").warning(
+            "bye weeks: nflverse schedule unusable for %s (%s) -- using the "
+            "built-in table", season, exc)
+        return NFL_BYE_WEEKS.get(season, {})
+
+
 class _TTLCache:
     """Caches the result of `loader` in-process for `ttl_seconds`.
 
@@ -192,7 +283,7 @@ def create_app() -> FastAPI:
     from ffdo.api import board as board_mod
     from ffdo.domain import models as models_mod
     from ffdo.domain.constants import (
-        DYNASTY_AGE_CURVE, FAAB_BID_CURVE, NFL_BYE_WEEKS, PICK_VALUE_CURVE, SEASON_LENGTH)
+        DYNASTY_AGE_CURVE, FAAB_BID_CURVE, PICK_VALUE_CURVE, SEASON_LENGTH)
     from ffdo.domain.models import DraftPickAsset
     from ffdo.engine import auction, scoring, vor
     from ffdo.engine import pick_value as pick_value_mod
@@ -294,6 +385,9 @@ def create_app() -> FastAPI:
     player_history_caches: dict[int, _TTLCache] = {}
     actuals_caches: dict[tuple[str, int], _TTLCache] = {}
     waiver_claims_caches: dict[tuple[str, int], _TTLCache] = {}
+    # An hour, though the schedule rarely changes: the fallback table is
+    # cached here too, so this also bounds how long an outage outlives itself.
+    bye_week_caches: dict[int, _TTLCache] = {}
 
     def _projections_cache_for(season: int) -> _TTLCache:
         return projections_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -315,6 +409,9 @@ def create_app() -> FastAPI:
 
     def _waiver_claims_cache_for(league_key: str, week: int) -> _TTLCache:
         return waiver_claims_caches.setdefault((league_key, week), _TTLCache(ttl_seconds=900))
+
+    def _bye_week_cache_for(season: int) -> _TTLCache:
+        return bye_week_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
 
     def _player_history_cache_for(season: int) -> _TTLCache:
         # A week, not the hour/day TTLs used elsewhere in this file --
@@ -1007,8 +1104,7 @@ def create_app() -> FastAPI:
             from ffdo.engine import market
             from ffdo.engine import snake_plan as snake_plan_mod
             available = {pid for pid in valued if pid not in state.drafted_player_ids()}
-            adp_means = {pid: a.adp["half_ppr"] for pid, a in adp_data.items()
-                        if a.adp.get("half_ppr", 999) < 999}
+            adp_means = _adp_means(adp_data, lg)
             picks_until = lg.num_teams  # conservative: one full round
             survival = market.simulate_survival(adp_means, available, picks_until)
             _DRAFT_SURVIVAL_CACHE.setdefault(state.draft_id, {}).update(survival)
@@ -1103,7 +1199,7 @@ def create_app() -> FastAPI:
 
     def _your_roster_payload(lg, you, valued, profiles, power_payload,
                              standings_rank) -> dict:
-        byes = NFL_BYE_WEEKS.get(lg.season, {})
+        byes = _bye_week_cache_for(lg.season).get(lambda: _load_bye_weeks(lg.season))
         # Slot labels come from the provider's own `starters` array rather
         # than being re-derived from the optimal-lineup fill: this panel
         # shows what the user actually has set, not what they should have
@@ -1506,7 +1602,8 @@ def create_app() -> FastAPI:
             current_starters, optimal, locked_teams, valued, profiles, lg)
 
         record = _LINEUP_LEDGER.record_if_absent(
-            lg.league_key, nfl.season, nfl.week, optimal, current_starters)
+            lg.league_key, nfl.season, nfl.week,
+            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
         if record.followed is None and locked_now:
             _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
             record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)
@@ -1532,7 +1629,9 @@ def create_app() -> FastAPI:
                  "status": d.status,
                  "current": _player_json(d.current_player_id),
                  "optimal": _player_json(d.optimal_player_id),
-                 "delta": d.delta}
+                 "delta": d.delta,
+                 "moves": _moves_json(d, lg, profiles),
+                 "benched": _player_json(d.benched_player_id)}
                 for d in diff_rows
             ],
             "ledger": {"recorded_at": record.recorded_at, "followed": record.followed},
@@ -1610,7 +1709,8 @@ def create_app() -> FastAPI:
             current_starters, optimal, locked_teams, valued, profiles, lg)
 
         record = _LINEUP_LEDGER.record_if_absent(
-            lg.league_key, nfl.season, nfl.week, optimal, current_starters)
+            lg.league_key, nfl.season, nfl.week,
+            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
         if record.followed is None and locked_now:
             _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
             record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)
@@ -1636,7 +1736,9 @@ def create_app() -> FastAPI:
                  "status": d.status,
                  "current": _player_json(d.current_player_id),
                  "optimal": _player_json(d.optimal_player_id),
-                 "delta": d.delta}
+                 "delta": d.delta,
+                 "moves": _moves_json(d, lg, profiles),
+                 "benched": _player_json(d.benched_player_id)}
                 for d in diff_rows
             ],
             "ledger": {"recorded_at": record.recorded_at, "followed": record.followed},
@@ -2176,6 +2278,9 @@ def create_app() -> FastAPI:
                 "value": round(vp.vor, 1) if vp else 0.0,
                 "status": d.status,
                 "swap_to": swap_to,
+                "moves": _moves_json(d, lg, profiles),
+                "benched": (profiles[d.benched_player_id].full_name
+                            if d.benched_player_id in profiles else d.benched_player_id),
             }
 
         flags = {}
@@ -2304,6 +2409,9 @@ def create_app() -> FastAPI:
                 "value": round(vp.vor, 1) if vp else 0.0,
                 "status": d.status,
                 "swap_to": swap_to,
+                "moves": _moves_json(d, lg, profiles),
+                "benched": (profiles[d.benched_player_id].full_name
+                            if d.benched_player_id in profiles else d.benched_player_id),
             }
 
         standings_rank = _standings_rank(rosters)

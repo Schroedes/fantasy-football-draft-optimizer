@@ -279,7 +279,11 @@ class SlotDiff:
     status: str                       # "match" | "suggested_swap" | "missed"
     current_player_id: str | None
     optimal_player_id: str | None
-    delta: float                      # optimal value - current value; 0.0 when status == "match"
+    delta: float                      # points gained by the whole change; 0.0 when status == "match"
+    # Bringing `optimal_player_id` into this slot can push its starter to
+    # another slot, and so on, until someone sits. Both are empty on a "match".
+    moves: tuple[tuple[str, int], ...] = ()   # (starter who changes slot, slot_index he moves to)
+    benched_player_id: str | None = None      # None when the change fills an empty slot
 
 
 @dataclass(frozen=True, slots=True)

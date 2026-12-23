@@ -83,13 +83,8 @@ def test_optimal_slots_flex_takes_the_best_remaining_eligible_player():
     weekly_points = {
         "p_rb1": _proj("p_rb1", 10, rush_yd=150.0),   # best RB -> dedicated RB slot
         "p_rb2": _proj("p_rb2", 10, rush_yd=60.0),    # 2nd RB -> should win FLEX over p_wr1
-        "p_rb3": _proj("p_rb3", 10, rush_yd=5.0),     # weak filler -- absorbs the replacement-level floor
-                                                        # so p_rb2 gets a genuine positive VOR instead of
-                                                        # becoming its own replacement level (the bug: with
-                                                        # only 2 RBs, p_rb2 was tied at VOR=0.0 with p_wr1,
-                                                        # making the FLEX pick depend on hash-seed-randomized
-                                                        # frozenset iteration order)
-        "p_wr1": _proj("p_wr1", 10, rec=3.0, rec_yd=20.0),   # weaker than p_rb2 on VOR
+        "p_rb3": _proj("p_rb3", 10, rush_yd=5.0),     # weak filler -- must not win anything
+        "p_wr1": _proj("p_wr1", 10, rec=3.0, rec_yd=20.0),   # projects 5.0, below p_rb2's 6.0
     }
     league = _League(starting_slots=("RB", "FLEX"))
 
@@ -191,23 +186,12 @@ def test_diff_missed_when_current_starters_team_already_locked():
 
 
 def test_diff_missed_for_an_empty_slot_whose_only_fix_already_locked():
-    # A filler RB is required (same thin-pool pattern as
-    # `test_optimal_slots_flex_takes_the_best_remaining_eligible_player`
-    # and the Fix 4(b) test above): with only `p_bench` in the RB pool and
-    # `num_teams=2`, the dedicated slot's greedy fill fully consumes the
-    # 1-player pool, pinning the replacement floor at `p_bench`'s own
-    # value -- VOR 0.0 by construction. Once `diff()` compares VOR instead
-    # of only identity (this branch's Fix 2), a VOR-0.0 "best" for an empty
-    # slot (baseline value 0.0 too) would be wrongly read as "no
-    # improvement" even though a real player obviously beats an empty
-    # slot. The filler gives `p_bench` genuine positive headroom instead.
     profiles = {"p_bench": _profile("p_bench", "RB", team="BENCH_TEAM"),
                "p_filler": _profile("p_filler", "RB", team="FILLER_TEAM")}
     weekly_points = {"p_bench": _proj("p_bench", 10, rush_yd=150.0),
                      "p_filler": _proj("p_filler", 10, rush_yd=5.0)}
     league = _League(starting_slots=("RB",))
     valued = _valued_from(profiles, weekly_points, league)
-    assert valued["p_bench"].vor > 0
     optimal = weekly_lineup.optimal_slots(valued, league)
     assert optimal[0] == "p_bench"
 
@@ -219,14 +203,12 @@ def test_diff_missed_for_an_empty_slot_whose_only_fix_already_locked():
 
 
 def test_diff_suggested_swap_for_an_empty_slot_whose_fix_is_still_unlocked():
-    # See the filler-player note in the previous test -- same thin-pool fix.
     profiles = {"p_bench": _profile("p_bench", "RB", team="BENCH_TEAM"),
                "p_filler": _profile("p_filler", "RB", team="FILLER_TEAM")}
     weekly_points = {"p_bench": _proj("p_bench", 10, rush_yd=150.0),
                      "p_filler": _proj("p_filler", 10, rush_yd=5.0)}
     league = _League(starting_slots=("RB",))
     valued = _valued_from(profiles, weekly_points, league)
-    assert valued["p_bench"].vor > 0
     optimal = weekly_lineup.optimal_slots(valued, league)
 
     rows = weekly_lineup.diff((None,), optimal, frozenset(),
@@ -244,17 +226,7 @@ def test_diff_match_when_both_current_and_optimal_are_empty():
 
 def test_diff_current_starter_excluded_from_valued_still_shows_a_zero_value():
     """A current starter who was excluded from `valued` (bye/hard-out) must
-    not crash the diff, and reads as 0.0 rather than raising KeyError.
-
-    A third, weak filler RB is included so `p_bench` (the bench replacement)
-    gets genuine positive VOR headroom instead of becoming its own
-    replacement-level floor by construction -- with only ONE surviving RB,
-    `p_bench`'s VOR would be exactly 0.0 and the final `delta == 0.0`
-    assertion couldn't tell "correctly falls back to 0.0" apart from
-    "genuinely computed a real value that happens to be 0.0" (same
-    thin-pool pattern already fixed elsewhere in this file, e.g.
-    `test_optimal_slots_flex_takes_the_best_remaining_eligible_player`).
-    """
+    not crash the diff, and reads as 0.0 rather than raising KeyError."""
     profiles = {"p_bye": _profile("p_bye", "RB", team="BYE_TEAM"),
                "p_bench": _profile("p_bench", "RB", team="BENCH_TEAM"),
                "p_filler": _profile("p_filler", "RB", team="FILLER_TEAM")}
@@ -270,12 +242,11 @@ def test_diff_current_starter_excluded_from_valued_still_shows_a_zero_value():
     rows = weekly_lineup.diff(("p_bye",), optimal, frozenset(), valued, profiles, league)
     assert rows[0].current_player_id == "p_bye"
     assert rows[0].status == "suggested_swap"
-    assert valued["p_bench"].vor > 0   # genuine headroom, not a 0.0/0.0 coincidence
-    assert rows[0].delta == round(valued["p_bench"].vor - 0.0, 1)
+    assert rows[0].delta == 5.0   # all of p_bench's projection
 
 
 def test_diff_match_for_permutation_equivalent_lineup_not_offsetting_swaps():
-    """Two RBs with IDENTICAL weekly points (hence identical VOR) can be
+    """Two RBs with IDENTICAL weekly points can be
     slotted either way between the dedicated RB slot and FLEX with no
     change to total value. `optimal_slots` picks one specific arrangement
     (by its internal tie-break); if the user's actual lineup happens to
@@ -283,23 +254,12 @@ def test_diff_match_for_permutation_equivalent_lineup_not_offsetting_swaps():
     offsetting "suggested_swap" rows (one recommending a change that is
     strictly worse) -- both slots are already optimal in aggregate, so
     both must read "match".
-
-    Hand-verified VOR math: both players score rush_yd=100.0 -> identical
-    `score_stats` output (10.0) -> identical `adjusted_points` -> the
-    league-wide replacement level for RB (from `replacement_levels`, with
-    `num_teams=2` and a 2-player pool, exhausts the whole pool in the
-    dedicated-slot pass) lands at the LAST player's value, which for this
-    tied pool is also 10.0 -- so VOR == 10.0 - 10.0 == 0.0 for BOTH
-    players. `value_of(best) <= value_of(current)` (0.0 <= 0.0) therefore
-    holds in both directions.
     """
     profiles = {"p_rb_a": _profile("p_rb_a", "RB"), "p_rb_b": _profile("p_rb_b", "RB")}
     weekly_points = {"p_rb_a": _proj("p_rb_a", 10, rush_yd=100.0),
                      "p_rb_b": _proj("p_rb_b", 10, rush_yd=100.0)}
     league = _League(starting_slots=("RB", "FLEX"))
     valued = _valued_from(profiles, weekly_points, league)
-    assert valued["p_rb_a"].vor == 0.0
-    assert valued["p_rb_b"].vor == 0.0
     optimal = weekly_lineup.optimal_slots(valued, league)
     assert optimal == {0: "p_rb_b", 1: "p_rb_a"}
 
@@ -311,20 +271,10 @@ def test_diff_match_for_permutation_equivalent_lineup_not_offsetting_swaps():
 
 
 def test_diff_never_suggests_bringing_in_a_player_already_starting_elsewhere():
-    """`optimal_slots` solves for the single best overall arrangement, which
-    can reassign an already-started player to a DIFFERENT slot than the one
-    they currently occupy (e.g. the current RB-slot starter is actually the
-    correct FLEX pick once a stronger bench RB claims the dedicated slot).
-    `diff` must not report that reassignment as its own "suggested_swap" --
-    the player isn't sitting on the bench, so there's nothing to "bring in"
-    for that slot in isolation; only the one real bench-sourced upgrade
-    (the dedicated RB slot below) should be actionable.
-
-    Same player/value setup as
-    `test_optimal_slots_flex_takes_the_best_remaining_eligible_player`:
-    `optimal_slots` assigns RB -> p_rb_hi, FLEX -> p_rb_mid. The CURRENT
-    lineup instead has p_rb_mid in the dedicated RB slot and a WR in FLEX,
-    with p_rb_hi still on the bench.
+    """`optimal_slots` can list a current starter in a different slot (here
+    p_rb_mid moves from RB to FLEX once p_rb_hi claims RB). He isn't on the
+    bench, so he must never be the player to "bring in", nor the one to sit:
+    the WR in FLEX is the only starter who doesn't belong.
     """
     profiles = {"p_rb_hi": _profile("p_rb_hi", "RB"), "p_rb_mid": _profile("p_rb_mid", "RB"),
                "p_rb_lo": _profile("p_rb_lo", "RB"), "p_wr": _profile("p_wr", "WR")}
@@ -345,13 +295,14 @@ def test_diff_never_suggests_bringing_in_a_player_already_starting_elsewhere():
                               valued, profiles, league)
 
     rb_row, flex_row = rows
-    assert rb_row.status == "suggested_swap"
+    assert rb_row.status == "match"
     assert rb_row.current_player_id == "p_rb_mid"
-    assert rb_row.optimal_player_id == "p_rb_hi"
+    assert rb_row.optimal_player_id is None
 
-    # p_rb_mid is already starting (at RB) -- FLEX must not "suggest" him.
-    assert flex_row.status == "match"
-    assert flex_row.optimal_player_id is None
+    assert flex_row.status == "suggested_swap"
+    assert flex_row.current_player_id == "p_wr"
+    assert flex_row.optimal_player_id == "p_rb_hi"
+    assert flex_row.delta == 10.0
 
 
 def test_diff_match_when_no_eligible_replacement_exists_at_all():
@@ -370,3 +321,199 @@ def test_diff_match_when_no_eligible_replacement_exists_at_all():
     assert rows[0].status == "match"
     assert rows[0].current_player_id == "p_bye"
     assert rows[0].optimal_player_id is None
+
+
+def _superflex_case():
+    """A superflex team choosing between a second QB and a WR.
+
+    p_qb2 projects 18.0 and p_wr2 14.0, so p_qb2 scores more. But QBs are
+    deep here (the replacement QB projects 17.0) and WRs are shallow (the
+    replacement WR projects 2.0), so p_wr2 has far more value over
+    replacement: 12.0 against 1.0. In a lineup only the points count.
+    """
+    points = {"p_qb1": 20.0, "p_qb2": 18.0, "o_qb1": 19.0, "o_qb2": 17.5, "o_qb3": 17.0,
+              "p_wr1": 16.0, "p_wr2": 14.0, "o_wr1": 2.0}
+    profiles = {pid: _profile(pid, pid[2:4].upper()) for pid in points}
+    weekly_points = {
+        pid: (_proj(pid, 10, pass_yd=pts * 25) if "qb" in pid else _proj(pid, 10, rec_yd=pts * 10))
+        for pid, pts in points.items()}
+    league = _League(starting_slots=("QB", "WR", "SUPER_FLEX"))
+    valued = _valued_from(profiles, weekly_points, league)
+    mine = {pid: vp for pid, vp in valued.items() if pid.startswith("p_")}
+    assert valued["p_wr2"].vor > valued["p_qb2"].vor   # the trap is real
+    return profiles, league, valued, mine
+
+
+def test_optimal_slots_superflex_takes_the_higher_projection_not_the_higher_vor():
+    _profiles, league, _valued, mine = _superflex_case()
+    assert weekly_lineup.optimal_slots(mine, league) == {0: "p_qb1", 1: "p_wr1", 2: "p_qb2"}
+
+
+def test_optimal_slots_flex_takes_the_higher_projection_not_the_higher_vor():
+    """Same trap in a one-QB league: the WR projects 1 point more, the TE
+    has more value over a weak replacement TE."""
+    points = {"p_wr": 11.0, "p_te": 10.0, "o_wr": 9.9, "o_te": 1.0}
+    profiles = {pid: _profile(pid, pid[2:4].upper()) for pid in points}
+    weekly_points = {pid: _proj(pid, 10, rec_yd=p * 10) for pid, p in points.items()}
+    league = _League(starting_slots=("FLEX",))
+    valued = _valued_from(profiles, weekly_points, league)
+    assert valued["p_te"].vor > valued["p_wr"].vor
+    mine = {pid: valued[pid] for pid in ("p_wr", "p_te")}
+    assert weekly_lineup.optimal_slots(mine, league) == {0: "p_wr"}
+
+
+def test_optimal_slots_fills_flex_before_superflex_whatever_order_the_league_lists_them():
+    """If SUPER_FLEX went first it would take the WR (15 over the QB's 14)
+    and leave FLEX with a 3-point RB. FLEX can't use the QB, so it must
+    choose first."""
+    points = {"p_qb": 14.0, "p_wr": 15.0, "p_rb": 3.0}
+    profiles = {pid: _profile(pid, pid[2:4].upper()) for pid in points}
+    weekly_points = {
+        "p_qb": _proj("p_qb", 10, pass_yd=350.0),
+        "p_wr": _proj("p_wr", 10, rec_yd=150.0),
+        "p_rb": _proj("p_rb", 10, rush_yd=30.0)}
+    league = _League(starting_slots=("SUPER_FLEX", "FLEX"))
+    valued = _valued_from(profiles, weekly_points, league)
+    assert weekly_lineup.optimal_slots(valued, league) == {0: "p_qb", 1: "p_wr"}
+
+
+def test_diff_suggests_the_higher_projection_even_when_its_vor_is_lower():
+    profiles, league, valued, mine = _superflex_case()
+    optimal = weekly_lineup.optimal_slots(mine, league)
+    rows = weekly_lineup.diff(("p_qb1", "p_wr1", "p_wr2"), optimal, frozenset(),
+                              valued, profiles, league)
+    assert [r.status for r in rows] == ["match", "match", "suggested_swap"]
+    assert rows[2].optimal_player_id == "p_qb2"
+    assert rows[2].delta == 4.0   # projected points gained, 18.0 - 14.0
+
+
+def test_diff_fills_an_empty_slot_with_a_replacement_level_player():
+    """His value over replacement is 0.0, but he still scores more than nobody."""
+    profiles = {"p_rb": _profile("p_rb", "RB")}
+    league = _League(starting_slots=("RB",))
+    valued = _valued_from(profiles, {"p_rb": _proj("p_rb", 10, rush_yd=80.0)}, league)
+    assert valued["p_rb"].vor == 0.0
+    rows = weekly_lineup.diff((None,), {0: "p_rb"}, frozenset(), valued, profiles, league)
+    assert rows[0].status == "suggested_swap"
+    assert rows[0].delta == 8.0
+
+
+def _swaps(slots, points, current, locked=()):
+    """Diff rows that aren't "match", as (slot, status, out, in, gain)."""
+    return [(r.slot_label, r.status, r.current_player_id, r.optimal_player_id, r.delta)
+            for r in _diff_rows(slots, points, current, locked) if r.status != "match"]
+
+
+def _diff_rows(slots, points, current, locked=()):
+    """Player ids start with their position ("wr_a"); each plays for a team
+    named after himself, so `locked` is a list of player ids.
+    """
+    profiles = {pid: _profile(pid, pid.split("_")[0].upper(), team=pid) for pid in points}
+    weekly_points = {pid: _proj(pid, 10, rec_yd=p * 10) for pid, p in points.items()}
+    league = _League(starting_slots=slots)
+    valued = _valued_from(profiles, weekly_points, league)
+    rows = weekly_lineup.diff(current, weekly_lineup.optimal_slots(valued, league),
+                              frozenset(locked), valued, profiles, league)
+    assert [r.current_player_id for r in rows] == list(current)
+    return rows
+
+
+def test_diff_finds_an_upgrade_when_the_best_starter_sits_in_flex():
+    """The best lineup lists wr_a at WR and wr_c at FLEX, but wr_a can stay
+    in FLEX: the only real change is wr_c in for wr_b."""
+    points = {"wr_a": 15.0, "wr_b": 10.0, "wr_c": 12.0}
+    assert _swaps(("WR", "FLEX"), points, ("wr_b", "wr_a")) == [
+        ("WR", "suggested_swap", "wr_b", "wr_c", 2.0)]
+
+
+def test_diff_finds_an_upgrade_when_the_best_starter_sits_in_superflex():
+    points = {"qb_a": 20.0, "qb_b": 14.0, "qb_c": 17.0, "wr_a": 11.0}
+    assert _swaps(("QB", "WR", "SUPER_FLEX"), points, ("qb_b", "wr_a", "qb_a")) == [
+        ("QB", "suggested_swap", "qb_b", "qb_c", 3.0)]
+
+
+def test_diff_reports_an_upgrade_that_only_fits_if_a_starter_moves():
+    """qb_b can only play SUPER_FLEX, so wr_a has to move to WR and wr_b is
+    the one benched. The gain is the whole reshuffle's: 12 - 10, not 12 - 15."""
+    points = {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0, "wr_b": 10.0}
+    assert _swaps(("QB", "WR", "SUPER_FLEX"), points, ("qb_a", "wr_b", "wr_a")) == [
+        ("SUPER_FLEX", "suggested_swap", "wr_a", "qb_b", 2.0)]
+
+
+def test_diff_reports_a_reshuffle_as_missed_when_the_starter_who_must_move_is_locked():
+    points = {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0, "wr_b": 10.0}
+    assert _swaps(("QB", "WR", "SUPER_FLEX"), points, ("qb_a", "wr_b", "wr_a"),
+                  locked=["wr_a"]) == [("WR", "missed", "wr_b", "qb_b", 2.0)]
+
+
+def test_diff_still_suggests_a_direct_swap_around_a_locked_starter():
+    points = {"wr_a": 15.0, "wr_b": 10.0, "wr_c": 12.0}
+    assert _swaps(("WR", "FLEX"), points, ("wr_b", "wr_a"), locked=["wr_a"]) == [
+        ("WR", "suggested_swap", "wr_b", "wr_c", 2.0)]
+
+
+def test_diff_never_suggests_a_bench_player_whose_game_has_started():
+    points = {"wr_a": 15.0, "wr_b": 10.0}
+    assert _swaps(("WR",), points, ("wr_b",), locked=["wr_a"]) == [
+        ("WR", "missed", "wr_b", "wr_a", 5.0)]
+
+
+def test_diff_pairs_each_incoming_player_with_a_different_benched_one():
+    points = {"wr_a": 15.0, "wr_b": 9.0, "wr_c": 4.0, "wr_d": 13.0, "wr_e": 10.0}
+    swaps = _swaps(("WR", "WR", "FLEX"), points, ("wr_b", "wr_c", "wr_a"))
+    assert sum(gain for *_, gain in swaps) == 10.0
+    assert {(out, new) for _, _, out, new, _ in swaps} == {("wr_c", "wr_d"), ("wr_b", "wr_e")}
+
+
+def test_diff_credits_each_gain_to_the_row_it_belongs_to():
+    points = {"qb_a": 18.0, "qb_b": 13.0, "wr_a": 17.0, "te_a": 1.0}
+    assert _swaps(("SUPER_FLEX", "QB"), points, ("te_a", "qb_b")) == [
+        ("SUPER_FLEX", "suggested_swap", "te_a", "wr_a", 16.0),
+        ("QB", "suggested_swap", "qb_b", "qb_a", 5.0)]
+
+
+def test_diff_fills_two_empty_slots_when_only_one_order_fits_both():
+    points = {"qb_a": 20.0, "te_a": 9.0}
+    assert _swaps(("SUPER_FLEX", "QB"), points, (None, None)) == [
+        ("SUPER_FLEX", "suggested_swap", None, "te_a", 9.0),
+        ("QB", "suggested_swap", None, "qb_a", 20.0)]
+
+
+def test_suggested_lineup_is_the_current_one_with_only_the_suggested_swaps_made():
+    rows = [SlotDiff(0, "QB", "match", "qb_a", None, 0.0),
+            SlotDiff(1, "WR", "suggested_swap", "wr_b", "wr_c", 2.0),
+            SlotDiff(2, "RB", "missed", "rb_b", "rb_a", 4.0),   # too late to advise
+            SlotDiff(3, "FLEX", "match", None, None, 0.0)]
+    assert weekly_lineup.suggested_lineup(rows) == {0: "qb_a", 1: "wr_c", 2: "rb_b", 3: None}
+
+
+_MOVE_CASE = (("QB", "WR", "SUPER_FLEX"),
+              {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0, "wr_b": 10.0},
+              ("qb_a", "wr_b", "wr_a"))
+
+
+def test_diff_says_which_starter_moves_and_who_sits():
+    """Only putting qb_b in for wr_a would lose 3 points. The 2-point gain
+    needs wr_a at WR and wr_b on the bench, so the row has to say so."""
+    row = _diff_rows(*_MOVE_CASE)[2]
+    assert row.optimal_player_id == "qb_b"
+    assert row.moves == (("wr_a", 1),)   # to slot 1, WR
+    assert row.benched_player_id == "wr_b"
+
+
+def test_diff_direct_swap_has_no_moves_and_benches_the_player_in_that_slot():
+    row = _diff_rows(("WR",), {"wr_a": 15.0, "wr_b": 10.0}, ("wr_b",))[0]
+    assert row.moves == ()
+    assert row.benched_player_id == "wr_b"
+
+
+def test_diff_move_into_an_empty_slot_benches_nobody():
+    row = _diff_rows(("QB", "WR", "SUPER_FLEX"), {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0},
+                     ("qb_a", None, "wr_a"))[2]
+    assert (row.optimal_player_id, row.moves, row.benched_player_id, row.delta) == (
+        "qb_b", (("wr_a", 1),), None, 12.0)
+
+
+def test_suggested_lineup_makes_the_moves_too():
+    assert weekly_lineup.suggested_lineup(_diff_rows(*_MOVE_CASE)) == {
+        0: "qb_a", 1: "wr_a", 2: "qb_b"}
