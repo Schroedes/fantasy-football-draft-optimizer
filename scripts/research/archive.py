@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from datetime import UTC, datetime
@@ -157,6 +158,8 @@ def espn():
             return None
         body = json.dumps(data).encode()
         path.parent.mkdir(parents=True, exist_ok=True)
+        # member ids are the SWID half of the login cookie
+        body = re.sub(rb"\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}", b"{removed}", body)
         path.write_bytes(gzip.compress(body))
         with open(RAW / "manifest.jsonl", "a") as f:
             f.write(json.dumps({"file": path.relative_to(RAW).as_posix(), "url": url,
