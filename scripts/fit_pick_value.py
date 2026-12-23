@@ -1,8 +1,9 @@
 #!/usr/bin/env python
 """Fits PICK_VALUE_CURVE from the user's own tracked dynasty leagues' real
-rookie-draft history -- prints the result as a Python literal for a human
-to review and paste into domain/constants.py by hand. Deliberately does
-NOT write the file itself, same reasoning as fit_age_curve.py.
+rookie-draft history -- prints the result as a Python literal, for
+comparison only. Do NOT paste it into domain/constants.py: two leagues'
+drafts are too few, and the result was mostly noise. The live curve comes
+from 635 drafts (docs/research/optimizer-research-report.md, section 3).
 
 Usage: uv run python scripts/fit_pick_value.py <snapshot-dir> <league-id> [<league-id> ...]
 
