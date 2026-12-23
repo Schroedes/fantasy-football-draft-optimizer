@@ -1,12 +1,13 @@
 from datetime import datetime, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ffdo.api import app as app_mod
 from ffdo.api.app import create_app
 from ffdo.api.store import LeagueStore
 from ffdo.api.trade_ledger import TradeLedger
-from ffdo.domain.models import ProviderCredential
+from ffdo.domain.models import ProviderCredential, ValuedPlayer
 from ffdo.ingest.client import V1
 
 # Reuses the same _tracked/_ROSTERS/_USERS/_PLAYERS/_STATE/_PROJ/_MATCHUPS
@@ -241,6 +242,55 @@ def test_trade_builder_espn_returns_every_teams_players_with_no_picks(monkeypatc
     partner = next(t for t in teams if not t["is_you"])
     assert {p["player_id"] for p in partner["players"]} == {"p_wr"}
     assert partner["picks"] == []
+
+
+@pytest.mark.parametrize("provider", ["sleeper", "espn"])
+def test_trade_builder_rows_show_what_each_player_adds_to_the_total(monkeypatch, tmp_path, provider):
+    """A below-replacement player counts as zero in the trade total, so his row
+    must say 0 too. Rows still run best to worst, zeros included."""
+    store = LeagueStore(tmp_path / "ffdo.db")
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    if provider == "espn":
+        store.upsert(_espn_trade_tracked())
+        store.put_credential(ProviderCredential("espn", "{SWID}", "s2value", "{SWID}", "t"))
+        _espn_trade_sleeper_and_espn(monkeypatch)
+        base = "/api/leagues/espn:E1:2026"
+    else:
+        store.upsert(_tracked(fmt="redraft"))
+        resp = {
+            f"{V1}/state/nfl": _STATE, f"{V1}/league/L1/rosters": _ROSTERS,
+            f"{V1}/league/L1/users": _USERS, f"{V1}/league/L1/traded_picks": [],
+            f"{V1}/players/nfl": _PLAYERS, "/projections/": _PROJ, "/matchups/": _MATCHUPS,
+        }
+
+        class _FakeClient:
+            def __init__(self, *a, **k): pass
+            def get_json(self, url, *a, **k):
+                return next((v for key, v in resp.items() if key in url), {})
+            def close(self): pass
+
+        monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeClient)
+        base = "/api/leagues/sleeper:L1:2026"
+
+    vor = {"p_qb": -50.0, "p_rb": -5.0, "p_wr": 20.0}
+
+    def _fixed_values(pids, lg, *, profiles, **_):
+        return {pid: ValuedPlayer(profile=profiles[pid], projected_points=0.0, adjusted_points=0.0,
+                                  vor=vor[pid], tier=1, adjustments={})
+                for pid in pids if pid in vor}
+    monkeypatch.setattr("ffdo.engine.ros_value.roster_value", _fixed_values)
+
+    client = TestClient(create_app())
+    teams = client.get(f"{base}/trade-builder").json()["teams"]
+    you = next(t for t in teams if t["is_you"])
+    rows = [(p["player_id"], p["value"]) for p in you["players"]]
+    assert rows == [(pid, max(vor[pid], 0.0)) for pid in ("p_wr", "p_rb", "p_qb") if pid in dict(rows)]
+    assert {"p_rb", "p_qb"} <= set(dict(rows))
+
+    total = client.post(f"{base}/trade/evaluate", json={
+        "partner_roster_id": 2, "side_a": {"player_ids": list(dict(rows)), "picks": []},
+        "side_b": {"player_ids": [], "picks": []}}).json()["side_a_value"]
+    assert total == sum(value for _, value in rows)
 
 
 def test_trade_suggestions_is_sleeper_only():

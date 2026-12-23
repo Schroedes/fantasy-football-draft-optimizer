@@ -33,9 +33,9 @@ def team_value(
     (correct) fact that he's worth less than a free-agent pickup. Who
     starts (`lineup.starters`, from `team_lineup`) is still decided by the
     real, unclipped VOR -- only the printed sum changes. Defaults to False
-    so every existing caller (`rank()`, and through it `roster_needs.py`
-    and `trade_targets.py`, whose before/after trade deltas need the real
-    zero-anchored numbers to stay additive) is unaffected.
+    so `rank()` (and through it `roster_needs.py`) orders teams by the real
+    numbers. `trade_targets.py` passes True: in a trade, unloading a
+    below-replacement player is not a gain.
     """
     team_valued = {pid: valued[pid] for pid in entry.player_ids if pid in valued}
     lineup = team_lineup(team_valued, league)

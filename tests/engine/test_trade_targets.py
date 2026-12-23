@@ -83,6 +83,51 @@ def test_build_offer_package_returns_none_with_no_candidates():
         pick_curve=_CURVE, current_season=2026, round_size=10) is None
 
 
+def test_build_offer_package_does_not_use_a_useless_player_to_fake_a_fair_price():
+    # 60 for 30 is lopsided. Adding a -25 player used to bring the offer
+    # "down" to 35 and pass it off as fair; he is worth 0, so it stays 60.
+    valued = {"p1": _vp("p1", "RB", 60), "scrub": _vp("scrub", "RB", -25)}
+    assert trade_targets._build_offer_package(
+        ["p1", "scrub"], target_value=30.0, valued=valued, your_picks=[],
+        pick_curve=_CURVE, current_season=2026, round_size=10) is None
+
+
+def test_build_offer_package_leaves_out_a_pick_worth_nothing():
+    valued = {"p1": _vp("p1", "RB", 30), "p2": _vp("p2", "RB", 25)}
+    late_pick = _pick(2026, 4, 1)  # round 4 is not on _CURVE: worth 0
+    built = trade_targets._build_offer_package(
+        ["p1", "p2"], target_value=70.0, valued=valued, your_picks=[late_pick],
+        pick_curve=_CURVE, current_season=2026, round_size=10)
+    assert built == (("p1", "p2"), (), 55.0)
+
+
+def test_build_offer_package_bridges_with_the_pick_that_fits_not_the_best_one():
+    curve = {1: {"round_avg": 40.0}, 2: {"round_avg": 15.0}, 3: {"round_avg": 2.0}}
+    first, second, third = (_pick(2026, rnd, 1) for rnd in (1, 2, 3))
+    built = trade_targets._build_offer_package(
+        ["p1"], target_value=52.0, valued={"p1": _vp("p1", "RB", 30)},
+        your_picks=[first, third, second], pick_curve=curve,
+        current_season=2026, round_size=12)
+    # 22 short: the first (40) would overpay by 18, the second leaves 7.
+    assert built == (("p1",), (second,), 45.0)
+
+
+def test_build_offer_package_drops_the_pick_when_a_second_player_is_enough():
+    valued = {"p1": _vp("p1", "RB", 40), "p2": _vp("p2", "RB", 38)}
+    built = trade_targets._build_offer_package(
+        ["p1", "p2"], target_value=80.0, valued=valued, your_picks=[_pick(2026, 1, 1)],
+        pick_curve=_CURVE, current_season=2026, round_size=12)
+    assert built == (("p1", "p2"), (), 78.0)
+
+
+def test_build_offer_package_never_offers_a_worthless_player_for_a_real_one():
+    # 19 for nothing is inside the 20-point fair band, but nobody accepts it.
+    valued = {"p1": _vp("p1", "RB", -30), "p2": _vp("p2", "RB", -40)}
+    assert trade_targets._build_offer_package(
+        ["p1", "p2"], target_value=19.0, valued=valued, your_picks=[],
+        pick_curve=_CURVE, current_season=2026, round_size=12) is None
+
+
 # ---- _net_value_gain: total roster value before vs. after, with waiver backfill (spec Step 4) ----
 
 _NV_LEAGUE = _league(("QB", "RB", "WR", "BN"))
@@ -137,6 +182,29 @@ def test_net_value_gain_subtracts_the_cost_of_any_offered_picks():
         pick_curve=_CURVE, current_season=2026, round_size=10)
     # player swap alone: 52-30=22. minus pick cost (15) = 7.
     assert gain == pytest.approx(7.0)
+
+
+def test_net_value_gain_gives_no_credit_for_dumping_a_useless_player():
+    valued = {"t1": _vp("t1", "RB", 20), "o1": _vp("o1", "RB", 25),
+              "scrub": _vp("scrub", "WR", -40)}
+    roster = _entry(1, ["o1", "scrub"])
+    gain = trade_targets._net_value_gain(
+        roster, target_ids=("t1",), offer_ids=("o1", "scrub"), offer_picks=[],
+        free_agent_ids=[], valued=valued, league=_NV_LEAGUE,
+        pick_curve=_CURVE, current_season=2026, round_size=10)
+    # 25 out, 20 in. Losing the -40 player is not a 40-point win.
+    assert gain == pytest.approx(-5.0)
+
+
+def test_net_value_gain_is_not_lowered_by_a_useless_free_agent_backfill():
+    valued = {"t1": _vp("t1", "RB", 40), "o1": _vp("o1", "RB", 20),
+              "o2": _vp("o2", "WR", 10), "fa": _vp("fa", "WR", -30)}
+    roster = _entry(1, ["o1", "o2"])
+    gain = trade_targets._net_value_gain(
+        roster, target_ids=("t1",), offer_ids=("o1", "o2"), offer_picks=[],
+        free_agent_ids=["fa"], valued=valued, league=_NV_LEAGUE,
+        pick_curve=_CURVE, current_season=2026, round_size=10)
+    assert gain == pytest.approx(10.0)
 
 
 # ---- suggest_for_team: the full two-way-fit + dual-filter pipeline ----

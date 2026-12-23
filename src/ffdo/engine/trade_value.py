@@ -1,5 +1,6 @@
-"""Sums player VOR (unchanged from #4) plus draft-pick value (new, see
-engine/pick_value.py) for both sides of a hypothetical trade. Deliberately
+"""Sums player value plus draft-pick value (see engine/pick_value.py) for both
+sides of a hypothetical trade. Below-replacement players count as zero: whoever
+receives one can drop him, so he never lowers a side's total. Deliberately
 produces raw numbers only -- no fairness verdict, no roster-context
 awareness (spec §2, §5): those need the roster-needs modeling a future
 sub-project will build for trade-target suggestions.
@@ -13,6 +14,11 @@ from ffdo.domain.models import DraftPickAsset, TradeEvaluation, ValuedPlayer
 from ffdo.engine import pick_value
 
 
+def player_value(player: ValuedPlayer) -> float:
+    """What a player adds to a trade: his VOR, or nothing if it's negative."""
+    return max(player.vor, 0.0)
+
+
 def _side_value(
     side: Mapping[str, Sequence],
     valued_players: Mapping[str, ValuedPlayer],
@@ -22,7 +28,7 @@ def _side_value(
     round_size: int,
 ) -> float:
     player_total = sum(
-        valued_players[pid].vor for pid in side.get("player_ids", ())
+        player_value(valued_players[pid]) for pid in side.get("player_ids", ())
         if pid in valued_players)
     pick_total = sum(
         pick_value.slot_value(p, pick_curve, current_season=current_season,

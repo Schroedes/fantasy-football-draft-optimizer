@@ -27,14 +27,27 @@ def test_pick_value_curve_every_round_has_a_round_avg_fallback():
         assert "round_avg" in tiers, f"round {rnd} has no round_avg fallback"
 
 
-def test_pick_value_curve_values_are_plausible_vor_magnitudes():
+def test_pick_value_curve_never_goes_below_zero():
     for tiers in PICK_VALUE_CURVE.values():
         for key, val in tiers.items():
-            if key == "exact":
-                for v in val.values():
-                    assert -100.0 < v < 400.0
-            else:
-                assert -100.0 < val < 400.0
+            for v in (val.values() if key == "exact" else [val]):
+                assert 0.0 <= v < 100.0
+
+
+def test_pick_value_curve_matches_the_research_report():
+    """The values the report publishes (docs/research/optimizer-research-report.md,
+    section 3, "Dynasty"); the slots between them are interpolated."""
+    published = {(1, 1): 74, (1, 2): 70, (1, 3): 66, (1, 4): 57, (1, 6): 34, (1, 8): 26,
+                 (1, 10): 23, (1, 12): 21, (2, 3): 14, (2, 6): 0, (2, 12): 0}
+    for (rnd, slot), value in published.items():
+        assert PICK_VALUE_CURVE[rnd]["exact"][slot] == value
+
+
+def test_pick_value_curve_round_avg_is_the_mean_of_its_slots():
+    for tiers in PICK_VALUE_CURVE.values():
+        exact = tiers["exact"]
+        if exact:
+            assert abs(tiers["round_avg"] - sum(exact.values()) / len(exact)) < 0.1
 
 
 def test_pick_value_curve_rounds_are_positive_integers():
