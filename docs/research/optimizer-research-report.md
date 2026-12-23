@@ -16,7 +16,7 @@ Research report, 23 December 2026. The code and the commands behind every number
 |---|---|---|---|
 | 1 | **Snake:** rank players by a 50/50 mix of our value and the room's own ADP | about +3 to +4 points (plausible range 0 to +7) | Medium-high |
 | 2 | **Lineups:** warn about late scratches, and fill FLEX by projected points | about +2 points if you would otherwise miss late scratches; the FLEX fix adds about +0.4 in redraft and more in superflex | High |
-| 3 | **Waivers and season view:** use weekly projections in rest-of-season value | small, probably under +1 point | High that it predicts better, low on the size |
+| 3 | **Waivers and trades:** use weekly projections in rest-of-season value | about +0.3 points per week per pickup and up to +1.8 per well-chosen trade; I haven't converted this to title chance | High that it predicts better, low on the size |
 | – | **Auction:** nothing I tried is proven | +2 on all eight seasons, 0 on the held-back ones | Low |
 
 An average team in a 12-team league wins 8% of the time. In the simulator the current tool wins about 15% of snake leagues, so +3 to +4 points is a real but modest edge: roughly one extra title per 25 to 30 league-seasons.
@@ -86,7 +86,7 @@ I trust an idea when both test beds agree.
 - **Kickers and defenses are left out** of the draft tests.
 - **Simulated opponents are a bit too easy,** especially in the auction, so trust the differences and not the levels.
 
-I tried roughly 130 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
+I tried roughly 145 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
 
 ---
 
@@ -178,6 +178,22 @@ The model in the table above was trained once, on 2019–22. I later tested mode
 - Bids over 30% of the budget returned about 18 points on average, against 2 to 5 for smaller ones. There were only 48 of them, and a few hits drive the average.
 - You make far more moves than others (24 a season against 14) for the same total value.
 
+### Follow-up: machine learning and nflverse data for free agents and trades
+
+The first machine-learning tests scored only lineups and preseason rankings. This one scores the decisions that depend on the rest of the season. It uses 2021–26, with each season predicted from earlier ones. "Simple formula" is the change recommended above: half the app's value, half a version based on weekly projections.
+
+| Points per week gained over the app today | Best free agents available | Trade between two players the app values equally |
+|---|---|---|
+| **Simple formula** | **+0.3 ± 0.1** (5 of 6 seasons) | **+1.8 ± 0.3** (6 of 6) |
+| Machine learning with nflverse data, learning weekly | +0.3 | +1.8 |
+| Average of the two | +0.4 | +1.9 |
+
+- **Free agents:** tested on who was really unowned in 16 league-seasons. Machine learning did not beat the simple formula (0.0 ± 0.1). For the same number of adds, it picked players scoring about 0.2 points per week more than the ones managers added, but the simple formula got about half of that.
+- **Trades are where nflverse data looks most promising.** When the *simple formula* valued two players equally, the machine-learning model picked the better one 58% of the time, worth about 1 point per week, ahead in 5 or 6 of 6 seasons depending on the random seed. But this week's projection alone gained 0.9, and a model fed scrambled nflverse data gained 0.6. The part that belongs to real nflverse data is about 0.4 to 0.5 ± 0.3, which is not proven.
+- **Using it as a second opinion** beat the scrambled version by about 0.2 ± 0.1 per trade. That is a hint, not a result.
+- **The trade numbers are a best case.** They cover the 20% of pairs where a method disagreed most, and assume the other manager values players as the app does and says yes.
+- **The simple "buy low" rule failed.** Chasing players whose expected points ran ahead of their real points added nothing.
+
 ### Chopped
 
 Your two real seasons are the only data, so this leans on a simulator with opponents tuned to spend at the pace yours did. Treat it as a guide.
@@ -249,7 +265,7 @@ This is one season with a wide spread of outcomes. It illustrates the models; it
 | Weekly projections for rest-of-season value (free) | Better in 8 of 8 seasons | **Use** |
 | FantasyPros expert rankings | No gain in drafts, +0.1 to +0.2 per week in lineups | Skip |
 | Vegas game lines (free) | +0.05 points per week | Skip |
-| nflverse usage, expected points, Next Gen and charting stats (free) | No gain on top of projections, weekly or preseason; 1.2 points per week worse instead of them | Skip as a projection input. **Keep using** its schedule, injury reports and results |
+| nflverse usage, expected points, Next Gen and charting stats (free) | No gain on top of projections for lineups, free agents or preseason; 1.2 points per week worse instead of them. A possible small gain for trades | Skip as a projection input, except as a trade experiment. **Keep using** its schedule, injury reports and results |
 | Opponent matchup ratings | +0.03 points per week | Skip |
 | Injury history | No reliable gain in drafts | Skip, as the app already concluded |
 | Fantasy Football Calculator ADP (free) | Worse than the room's own ADP | Backup only |
@@ -289,8 +305,10 @@ I read search summaries of these, not the full papers.
 | 6 | Fill FLEX by projected points | +0.2 points a week in redraft, +1.2 in superflex | High | None | Small | `engine/weekly_lineup.py` |
 | 7 | Add ESPN weekly projections as a second source and backup | About +0.1 points a week in a normal season, more if Sleeper has gaps | Medium | ESPN's public player feed | Medium | `ingest/espn/`, `ingest/projections.py`, `engine/weekly_lineup.py` |
 | 8 | Alert you before kickoff if a starter is inactive | Up to +1.1 points a week, only if you'd have missed it | High | Injury status near kickoff | Medium | `api/app.py`, `engine/weekly_lineup.py` |
-| 9 | Blend weekly projections into rest-of-season value | Under +1 title point | High on direction, low on size | Same as 7 | Medium | `engine/ros_value.py` |
+| 9 | Blend weekly projections into rest-of-season value, for waivers and trade targets | +0.3 points a week per pickup, up to +1.8 per good trade | High on direction, low on size | Same as 7 | Medium | `engine/ros_value.py` |
 | 10 | Chopped: show each team's risk of being cut, and warn when you're hoarding FAAB | Unproven | Low | Already in the app | Medium | New screen |
+
+**Worth an experiment, not a feature yet:** a machine-learning trade score using nflverse data, run quietly beside the simple formula in 2027 and compared at the end of the season.
 
 **Don't build:** a machine-learning lineup model (at best +0.2 points a week, no better than a simple weighted average), safe-or-risky lineup advice, matchup or Vegas adjustments, durability in drafts, stars-and-scrubs advice, nomination strategy, or drafting from expert rankings.
 
@@ -320,7 +338,7 @@ I archived this season's perishable files, but the archive (about 190 MB) sits o
 | 2026 was mostly luck | Changed how much regular-season strength carries over; shuffled schedules | **Survived** for the playoff teams. It never applied to Room Temp IQ |
 | Auction: mix and bid 10% under | Clean rerun, held-back seasons | **Failed.** The gain on held-back seasons fell from +1.2 in my first run to 0.0, so I dropped the recommendation |
 
-**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 4 and the stronger-bidding Chopped test in section 3, which are separate checks, and the machine-learning follow-up in section 3, which I added afterwards.
+**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 4 and the stronger-bidding Chopped test in section 3, which are separate checks, and the two machine-learning follow-ups in section 3, which I added afterwards.
 
 ## 8. What I still don't know
 

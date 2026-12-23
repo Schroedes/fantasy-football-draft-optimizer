@@ -41,6 +41,7 @@ Run each with `.venv-research/Scripts/python.exe scripts/research/<command>`. Th
 | Auction ideas | `exp_auction.py real`, `exp_auction.py synth [--hold] [--grid]` |
 | Lineup methods | `weekly.py`, then `exp_lineup.py` |
 | Machine learning that retrains weekly, and wider nflverse data | `exp_ml.py weekly [seed]`, `exp_ml.py preseason` |
+| The same models for free agents and trade targets | `exp_ros.py [seed]`, then `exp_ros_mix.py` (needs `exp_ml.py weekly` first) |
 | Safer or riskier starters; late scratches | `exp_winprob.py` |
 | Rest-of-season value | `ros_eval.py` |
 | Chopped | `chopped_history.py`, `chopped.py [--real]` |

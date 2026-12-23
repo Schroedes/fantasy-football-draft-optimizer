@@ -129,3 +129,30 @@ def test_nflverse_features_ignore_the_target_week_and_later():
     bad = logs.copy()
     bad.loc[bad.t == 202408, "target_share"] = 9.0
     assert not a.n_target_share.equals(extras(k, bad).n_target_share)  # the check can fail: earlier weeks do matter
+
+
+def test_weekly_learning_only_uses_finished_windows():
+    from exp_ros import known
+    d = pd.DataFrame([(2023, 13), *[(2024, w) for w in range(3, 14)], (2025, 3)], columns=["season", "week"])
+    k = known(d, 2024, 9)
+    assert (k[k.season == 2024].week + 3 < 9).all() and set(k[k.season == 2024].week) == {3, 4, 5}
+    assert not (k.season == 2025).any()
+
+
+def test_rest_of_season_inputs_ignore_later_results(monkeypatch):
+    """Change every result and projection from week 8 on: inputs for decisions up to week 8 must not move, targets must."""
+    import exp_ros
+    d = pd.read_parquet(CACHE / "ml_panel.parquet")
+    d = d[d.season == 2024]
+    b = d.copy()
+    b.loc[b.week >= 8, "act"] = 50.0
+    b.loc[b.week >= 9, "avg"] = 40.0
+    out = []
+    for x in (d, b):
+        monkeypatch.setattr(exp_ros.pd, "read_parquet", lambda *_a, x=x, **_k: x.copy())
+        monkeypatch.setattr(exp_ros, "last_week", lambda y: 17)
+        z = exp_ros.make_panel()
+        out.append(z[z.week <= 8].set_index(["week", "pid"]).sort_index())
+    cols = [c for c in exp_ros.CORE if c in out[0]]
+    pd.testing.assert_frame_equal(out[0][cols], out[1][cols])
+    assert not out[0].fut.equals(out[1].fut)
