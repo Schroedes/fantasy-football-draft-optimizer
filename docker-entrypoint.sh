@@ -11,4 +11,6 @@ if [ -f /config/ffdo.db ]; then
     echo "Imported ffdo.db"
 fi
 
-exec /app/.venv/bin/uvicorn ffdo.api.app:app --host 0.0.0.0 --port 8000 --no-access-log
+# An empty host listens on both IPv4 and IPv6. Home Assistant gives apps an IPv6
+# address, and homeassistant.local often resolves to IPv6 first.
+exec /app/.venv/bin/uvicorn ffdo.api.app:app --host "" --port 8000 --no-access-log
