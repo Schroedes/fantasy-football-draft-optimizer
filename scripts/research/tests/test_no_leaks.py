@@ -9,7 +9,7 @@ import sim
 import snake
 import tables
 import weekly
-from data import SEASON_START, asof_ecr, espn_proj, weekly_stats
+from data import CACHE, SEASON_START, asof_ecr, espn_proj, weekly_stats
 from ros_eval import app_level
 
 
@@ -110,3 +110,22 @@ def test_2026_stops_at_week_15():
     assert w[w.season == 2026].week.max() <= 15
     import replay
     assert replay.LAST == 15
+
+
+def test_nflverse_features_ignore_the_target_week_and_later():
+    """Erase or corrupt everything from week 9 of 2024 on: features for weeks up to 9 must not move."""
+    from exp_ml import extras, game_logs
+    logs = game_logs()
+    k = pd.read_parquet(CACHE / "weekly_models.parquet", columns=["season", "week", "pid", "pos", "team", "oppo"])
+    k = k[(k.season == 2024) & (k.week <= 9)].reset_index(drop=True)
+    late = logs.t >= 202409
+    bad = logs.copy()
+    num = [c for c in bad.select_dtypes("number") if c not in ("season", "week", "t")]
+    bad[num] = bad[num].astype(float)
+    bad.loc[late, num] = 999.0
+    a = extras(k, logs)
+    pd.testing.assert_frame_equal(a, extras(k, bad))
+    pd.testing.assert_frame_equal(a, extras(k, logs[~late]))
+    bad = logs.copy()
+    bad.loc[bad.t == 202408, "target_share"] = 9.0
+    assert not a.n_target_share.equals(extras(k, bad).n_target_share)  # the check can fail: earlier weeks do matter

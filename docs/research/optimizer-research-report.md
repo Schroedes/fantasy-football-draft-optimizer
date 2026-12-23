@@ -86,7 +86,7 @@ I trust an idea when both test beds agree.
 - **Kickers and defenses are left out** of the draft tests.
 - **Simulated opponents are a bit too easy,** especially in the auction, so trust the differences and not the levels.
 
-I tried roughly 120 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
+I tried roughly 130 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
 
 ---
 
@@ -152,6 +152,24 @@ I replayed 4,433 real lineups from every team in your leagues, 2021–2026.
 - **Your own starts scored 1.5 ± 0.5 points per week less** than the simple two-source rule across 214 redraft weeks. Part of that is the rule knowing who was inactive. The rest is an argument for overriding it less often.
 - **Late scratches matter more than any model.** Setting a lineup on Friday and never checking again costs 1.1 ± 0.1 points per week.
 - **Playing safe or risky by matchup is worthless.** Win-chance estimates were accurate, but the best choice differed from "most projected points" in 12 of 3,764 matchups.
+
+### Follow-up: machine learning that keeps learning, and more nflverse data
+
+The model in the table above was trained once, on 2019–22. I later tested models that retrain before every week, with and without 34 more nflverse inputs: snap share, target and carry share, air yards, efficiency, Next Gen tracking, yards after contact, opponent defense, and work left behind by absent teammates. This covers 3,379 real lineups from 2023–26, averaged over three random seeds.
+
+| Method | Points per week over the plain two-source average |
+|---|---|
+| Trained once, never updated | 0.0 ± 0.1 |
+| Retrained each preseason | +0.2 ± 0.1 |
+| Retrained every week | +0.15 ± 0.13 |
+| Retrained every week, plus the nflverse inputs | +0.1 ± 0.1 |
+| nflverse inputs only, no projections | **−1.2 ± 0.2** |
+| Simple weighted average with expert ranks, no machine learning | +0.17 ± 0.08 |
+
+- **Learning during the season added nothing over retraining each preseason:** 0.0 ± 0.1 points per week, and no clear gain from week 10 on either. A week adds about 220 useful player results to more than 15,000 already there, and the projections already reflect that week's news.
+- **The nflverse inputs did not improve the weekly model** (−0.1 ± 0.1). Projections appear to include most of what they say.
+- **They did not improve preseason projections either.** Over 2021–25, the best model using last year's nflverse numbers ranked players slightly worse (0.593) than a plain average of projection and ADP (0.599). That test is small: 1,222 player-seasons.
+- **Not tested:** raw play-by-play, play charting (such as routes and formations), contracts, and draft or combine data. The last two might help with rookies.
 
 ### Waivers and rest-of-season value
 
@@ -231,7 +249,7 @@ This is one season with a wide spread of outcomes. It illustrates the models; it
 | Weekly projections for rest-of-season value (free) | Better in 8 of 8 seasons | **Use** |
 | FantasyPros expert rankings | No gain in drafts, +0.1 to +0.2 per week in lineups | Skip |
 | Vegas game lines (free) | +0.05 points per week | Skip |
-| Usage and expected points (free) | No gain over projections | Skip |
+| nflverse usage, expected points, Next Gen and charting stats (free) | No gain on top of projections, weekly or preseason; 1.2 points per week worse instead of them | Skip as a projection input. **Keep using** its schedule, injury reports and results |
 | Opponent matchup ratings | +0.03 points per week | Skip |
 | Injury history | No reliable gain in drafts | Skip, as the app already concluded |
 | Fantasy Football Calculator ADP (free) | Worse than the room's own ADP | Backup only |
@@ -274,7 +292,7 @@ I read search summaries of these, not the full papers.
 | 9 | Blend weekly projections into rest-of-season value | Under +1 title point | High on direction, low on size | Same as 7 | Medium | `engine/ros_value.py` |
 | 10 | Chopped: show each team's risk of being cut, and warn when you're hoarding FAAB | Unproven | Low | Already in the app | Medium | New screen |
 
-**Don't build:** a machine-learning lineup model, safe-or-risky lineup advice, matchup or Vegas adjustments, durability in drafts, stars-and-scrubs advice, nomination strategy, or drafting from expert rankings.
+**Don't build:** a machine-learning lineup model (at best +0.2 points a week, no better than a simple weighted average), safe-or-risky lineup advice, matchup or Vegas adjustments, durability in drafts, stars-and-scrubs advice, nomination strategy, or drafting from expert rankings.
 
 **One defect I checked that needs no fix:** the app counts an 18-week season as 18 games. That makes rest-of-season totals run high, but it doesn't change the order of players.
 
@@ -302,7 +320,7 @@ I archived this season's perishable files, but the archive (about 190 MB) sits o
 | 2026 was mostly luck | Changed how much regular-season strength carries over; shuffled schedules | **Survived** for the playoff teams. It never applied to Room Temp IQ |
 | Auction: mix and bid 10% under | Clean rerun, held-back seasons | **Failed.** The gain on held-back seasons fell from +1.2 in my first run to 0.0, so I dropped the recommendation |
 
-**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 4 and the stronger-bidding Chopped test in section 3, which are separate checks.
+**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 4 and the stronger-bidding Chopped test in section 3, which are separate checks, and the machine-learning follow-up in section 3, which I added afterwards.
 
 ## 8. What I still don't know
 

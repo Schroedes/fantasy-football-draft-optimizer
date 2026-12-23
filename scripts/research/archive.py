@@ -117,6 +117,8 @@ NFLV = "https://github.com/nflverse/nflverse-data/releases/download"
 def nflverse():
     save("nflverse/games.csv", "https://github.com/nflverse/nfldata/raw/master/data/games.csv")
     save("nflverse/players.parquet", f"{NFLV}/players/players.parquet", optional=True)
+    for k in ("receiving", "rushing", "passing"):
+        save(f"nflverse/ngs_{k}.parquet", f"{NFLV}/nextgen_stats/ngs_{k}.parquet", optional=True)
     for yr in range(2010, 2015):
         save(f"nflverse/stats_player_week_{yr}.parquet", f"{NFLV}/stats_player/stats_player_week_{yr}.parquet", optional=True)
     for yr in range(2015, 2027):
@@ -124,6 +126,9 @@ def nflverse():
                          (f"injuries_{yr}", "injuries"), (f"snap_counts_{yr}", "snap_counts"),
                          (f"depth_charts_{yr}", "depth_charts"), (f"roster_weekly_{yr}", "weekly_rosters")):
             save(f"nflverse/{rel}.parquet", f"{NFLV}/{tag}/{rel}.parquet", optional=True)
+        if yr >= 2018:
+            for k in ("rec", "rush"):
+                save(f"nflverse/pfr_{k}_{yr}.parquet", f"{NFLV}/pfr_advstats/advstats_week_{k}_{yr}.parquet", optional=True)
         save(f"nflverse/ep_weekly_{yr}.parquet",
              f"https://github.com/ffverse/ffopportunity/releases/download/latest-data/ep_weekly_{yr}.parquet", optional=True)
         print("nflverse", yr)

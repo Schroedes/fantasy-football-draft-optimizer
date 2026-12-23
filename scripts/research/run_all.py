@@ -15,6 +15,7 @@ STEPS = [
     ["weekly.py"], ["opponents.py"], ["tables.py"], ["auction_prices.py"], ["auction.py"],
     ["diagnose.py", "|", "projections_eval.py", "|", "adp_leak.py", "|", "ros_eval.py", "|", "chopped_history.py"],
     ["history.py"], ["exp_lineup.py"], ["exp_winprob.py"],
+    ["exp_ml.py weekly 0"], ["exp_ml.py weekly 1"], ["exp_ml.py weekly 2"], ["exp_ml.py preseason"],
     ["auction_history.py", "|", "price_info.py", "|", "stress.py lineup", "|", "stress.py season"],
     ["exp_snake.py real boomers"], ["exp_snake.py real espn"], ["exp_snake.py synth boomers"], ["exp_snake.py synth espn"],
     ["exp_snake.py synth boomers --hold"], ["exp_snake.py synth espn --hold"],

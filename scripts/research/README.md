@@ -40,6 +40,7 @@ Run each with `.venv-research/Scripts/python.exe scripts/research/<command>`. Th
 | Auction prices and simulator check | `auction_prices.py`, `auction.py`, `auction_history.py`, `price_info.py` |
 | Auction ideas | `exp_auction.py real`, `exp_auction.py synth [--hold] [--grid]` |
 | Lineup methods | `weekly.py`, then `exp_lineup.py` |
+| Machine learning that retrains weekly, and wider nflverse data | `exp_ml.py weekly [seed]`, `exp_ml.py preseason` |
 | Safer or riskier starters; late scratches | `exp_winprob.py` |
 | Rest-of-season value | `ros_eval.py` |
 | Chopped | `chopped_history.py`, `chopped.py [--real]` |
