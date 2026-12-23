@@ -1,0 +1,313 @@
+# What would make FFDO win your leagues?
+
+Research report, 23 December 2026. The code and the commands behind every number are in [scripts/research](../../scripts/research/README.md).
+
+## The short answer
+
+**1. What cost you in 2026? Mostly luck, not decisions.** In the three normal redraft leagues your team scored the 2nd, 2nd and 4th most points. A team that good still usually loses in a six-team playoff. Your chances on entering the playoffs were about 30% (P-Vegas), 28% (Boomers), 12% (ESPN) and 11% (GDK), which adds up to less than one expected title. What else cost you:
+
+- **Room Temp IQ:** a weak roster and losing trades. Schedule luck played no part.
+- **Chopped:** in week 8 a lineup projected for 136 points scored 91, and no lineup on your roster could have done better.
+- **ESPN:** lineup choices cost about 38 points over the season, or 0.4 wins.
+
+**2. What should change?** In order of value:
+
+| Rank | Change | Expected gain in title chance | Confidence |
+|---|---|---|---|
+| 1 | **Snake:** rank players by a 50/50 mix of our value and the room's own ADP | about +3 to +4 points (plausible range 0 to +7) | Medium-high |
+| 2 | **Lineups:** warn about late scratches, and fill FLEX by projected points | about +2 points if you would otherwise miss late scratches; the FLEX fix adds about +0.4 in redraft and more in superflex | High |
+| 3 | **Waivers and season view:** use weekly projections in rest-of-season value | small, probably under +1 point | High that it predicts better, low on the size |
+| – | **Auction:** nothing I tried is proven | +2 on all eight seasons, 0 on the held-back ones | Low |
+
+An average team in a 12-team league wins 8% of the time. In the simulator the current tool wins about 15% of snake leagues, so +3 to +4 points is a real but modest edge: roughly one extra title per 25 to 30 league-seasons.
+
+**3. Which data sources are worth adding?** None has a clearly proven gain. The most valuable ones are already in the app: the room's own ADP and Sleeper's weekly projections, both used better. ESPN's weekly projections are worth having as a **backup for gaps** in Sleeper's, not because they are more accurate. Vegas lines, matchup ratings, usage stats, expert rankings, injury history and a machine-learning model did not add enough to justify building them.
+
+**4. How would 2026 have gone with the improved models?** No better overall. The improved draft would have helped in ESPN (title chance 14% to about 25%), made little difference in Boomers, and done much worse than your own auction in P-Vegas. That auction was the best draft in the league and your best there on record. One season proves little, but the replay does not flatter the new model.
+
+### How to read the numbers
+
+- **"Points" of title chance** are percentage points: 15% to 18% is +3.
+- **± is one standard error.** Double it for a rough 95% range.
+- **1 extra fantasy point per week is worth about 2 points of title chance** in the simulator.
+- **Held-back seasons** are 2023–25 for drafts and 2023–26 for lineups. I chose settings on earlier seasons and used the later ones to check.
+
+---
+
+## 1. What cost you in 2026
+
+For each team I replayed the season in steps: the drafted roster with no moves, then with trades, then with waivers, then the lineups really started. Every step uses the same automatic lineup-setter, so each difference belongs to one kind of decision. Everything is compared with the median team in that league. Data runs through week 15.
+
+| League | Record | Points rank | Draft | Trades | Waivers | Lineups | Head-to-head wins: real / expected | Title chance entering playoffs |
+|---|---|---|---|---|---|---|---|---|
+| P-Vegas (auction) | 17-9 | 2 of 12 | **+4.4 wins** (best) | −0.7 | −0.7 | +0.9 (best) | 8 / 9.0 | 30% |
+| Boomers (snake) | 18-10 | 2 of 12 | +1.3 | 0 | −0.4 | +0.6 | 9 / 8.3 | 28% |
+| ESPN (snake) | 8-6 | 4 of 10 | +0.4 | 0 | +0.2 | −0.4 | 8 / 8.1 | 12% |
+| GDK (dynasty) | 20-8 | 3 of 12 | +1.1 | **+2.7** | 0 | +0.3 | 8 / 10.1 | 11% |
+| Room Temp IQ (dynasty) | 7-21 | 8 of 12 | −1.1 | **−1.9** | −0.8 (worst) | −0.3 | 4 / 4.3 | 0% |
+
+Wins include the extra game against the league median where a league uses one. For the two dynasty leagues, "draft" means the roster you started the year with.
+
+- **P-Vegas:** you faced the most points of any team and still finished second. You're in the week 16 final.
+- **Boomers:** you're in the week 16 semifinal.
+- **ESPN:** you also faced the most points. You lost the week 15 quarterfinal 122–132.
+- **GDK:** schedule luck cost about two wins. A random schedule treats you that badly 15% of the time.
+- **Room Temp IQ:** you missed the playoffs in every shuffled schedule, so this one was the roster.
+- **Chopped:** you were near the bottom only in weeks 5, 7 and 8. You spent just $71 of your $1,000 in the first four weeks, then $573 in week 6, mostly on St. Brown and Nabers. In week 8 your lineup still had the lowest projection of the six teams left, and Lamar Jackson scored 0.
+
+**Is "mostly luck" too convenient?** I tested it by changing how much regular-season scoring carries into the playoffs, from 40% to 90%. Expected titles stayed between 0.81 and 0.84 across the four playoff teams. Winning none of the four would happen about 40% of the time.
+
+**A longer look is less flattering.** Over 16 redraft league-seasons since 2021, your drafts averaged 4.4 ± 2.5 points per week *below* the median team, and beat it in 7 of 16. All three 2026 drafts beat it; only 4 of the 13 before did. Waivers were your strength (+3.0 ± 1.9), partly because a bad draft leaves more to gain. **Over the years, drafting is where you have the most to gain, even though 2026 was good.**
+
+---
+
+## 2. How I tested ideas, and what the tests can't see
+
+I built a season simulator that scores decisions, not predictions. It drafts against opponents, sets weekly lineups, makes waiver moves and plays out the season and playoffs. "The current tool" is the app's own value code, not my approximation.
+
+There are two test beds:
+
+- **Real seasons, 2018–2025.** These are the honest test, but eight seasons is a small sample. **The smallest gain they can reliably detect is about 4 to 5 points of title chance for a change to the current tool, and nearly 9 for a completely different ranking.** An idea worth +2 can easily look like zero here.
+- **Simulated seasons (400–600 each).** These use real preseason boards, with results borrowed from real players ranked in similar spots. They can detect gains of about 1 point. They show whether a *strategy* is sound, but not whether one source *knows players* better.
+
+I trust an idea when both test beds agree.
+
+**Rules I kept:**
+
+- Injured and unplayed players stay in every sample and count as zeros.
+- Choices use only information dated before kickoff. Automated tests fail if later data gets in.
+- Every comparison uses the same opponents and the same luck.
+
+**Known limits:**
+
+- **ESPN's old preseason projections carry no date.** They pass every leak check I could devise: accuracy similar to dated rankings, and full projections for players hurt in week 1. I still can't prove when they were saved. Rebuilding the test on dated expert rankings cut the snake gain to +1.7 to +1.9 points, still positive in 5 of 6 seasons.
+- **Two seasons are damaged.** ESPN overwrote its 2023 and 2026 files. For 2023 I scaled up week 1 projections; for 2026 I used the app's own 22 August snapshot.
+- **Weekly projections know who was active.** This helps every method equally, but it makes all of them look a little better than they would have on Friday.
+- **Kickers and defenses are left out** of the draft tests.
+- **Simulated opponents are a bit too easy,** especially in the auction, so trust the differences and not the levels.
+
+I tried roughly 120 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
+
+---
+
+## 3. Results by idea
+
+### Snake drafts
+
+The app's opponent model is measurably wrong. It assumes the same randomness all draft long. In 13 real drafts from your leagues, opponents stick close to ADP early (a spread of about 3 picks at pick 12) and drift later (17 at pick 120). A fitted version predicted held-out picks better in 12 of 13 drafts.
+
+**Gain in title chance over following the app's plan:**
+
+| Strategy | Boomers, 8 real seasons | ESPN, 8 real seasons | Simulated: Boomers / ESPN |
+|---|---|---|---|
+| **Proposed: 50/50 value and room ADP, plus half the cost of waiting** | **+3.9 ± 1.5** (7 of 8) | **+3.2 ± 1.6** (6 of 8) | **+3.7 / +4.6** |
+| … held-back seasons only | +5.1 ± 2.0 (3 of 3) | +1.2 ± 2.9 (2 of 3) | +2.8 / +5.6 |
+| Same mix without the waiting term | +2.6 ± 1.8 | +4.0 ± 1.5 | +3.7 / +4.3 |
+| Fixed opponent model only | +2.1 ± 0.6 | +0.7 ± 0.5 | +2.0 / +2.0 |
+| App's own cost-of-waiting table instead of its plan | +2.4 ± 0.6 | +1.3 ± 0.9 | +1.6 / +1.3 |
+| Room's ADP, never reaching | +1.7 ± 3.2 | +2.6 ± 3.0 | +1.4 / +3.1 |
+| Expert rankings | −2.1 ± 3.9 | −0.9 ± 3.0 | +1.0 / +3.2 |
+| Average opponent | −3.8 ± 3.0 | −2.4 ± 2.7 | −4.8 / −3.2 |
+
+**Why it works:** projections know things ADP doesn't, and ADP knows things projections don't. Averaging them also stops the tool from reaching for a player who would still be there a round later.
+
+**It has to be the room's own ADP.** With Fantasy Football Calculator's ADP instead of Sleeper's, the gain almost vanished (+0.6 and 0.0).
+
+**Didn't help:** penalizing injury-prone players, valuing bench upside, simulating whole seasons at each pick, limiting the team to one QB and one TE, and correcting projections by position.
+
+### Auction (P-Vegas)
+
+**Nothing here is proven.** The best idea was a 50/50 mix of our value and this room's usual price, bidding about 10% under it.
+
+| Strategy, against bidding to the app's price | Simulated | Real, all 8 seasons | Real, held-back only |
+|---|---|---|---|
+| Mix, bid 10% under | +3.2 ± 0.7 | +1.9 ± 0.9 (6 of 8) | **0.0 ± 1.0** (1 of 3) |
+| Mix, bid full price | +1.8 ± 0.6 | +0.7 ± 0.7 | +0.8 ± 0.5 |
+| Pay up for stars | −1.5 ± 0.7 | −1.4 ± 1.4 | −1.3 ± 2.6 |
+| Nominate your own targets | +2.0 ± 0.7 | −1.3 ± 1.1 | −2.6 ± 1.6 |
+
+- The app's prices already track this room well (correlation 0.91 to 0.97), so there is less to fix.
+- Players your room values at $45 or more sell at $48 on average, but anywhere from $38 to $62. **The bargains are in that spread, so patience matters more than the exact price.**
+- In 72 real team-seasons, spending more on two stars showed no benefit. Your $128 on Nacua and Gibbs worked in 2026, but I wouldn't treat it as a formula.
+
+### Weekly lineups
+
+I replayed 4,433 real lineups from every team in your leagues, 2021–2026.
+
+| Method | Points per week over the app's rule | Held-back seasons | Seasons ahead |
+|---|---|---|---|
+| **Fill FLEX by projected points, not value over replacement** | **+0.35 ± 0.06** | **+0.42** | 6 of 6 |
+| … and average Sleeper with ESPN | +0.75 ± 0.12 | +0.54 | 6 of 6 |
+| … and add Vegas lines | +0.80 ± 0.13 | +0.59 | 6 of 6 |
+| … and add matchup ratings | +0.78 ± 0.13 | +0.62 | 6 of 6 |
+| … and add usage stats | +0.68 ± 0.13 | +0.52 | 6 of 6 |
+| … and add expert ranks (weighted) | +0.86 ± 0.13 | +0.71 | 6 of 6 |
+| Machine-learning model, 22 inputs | +1.27 ± 0.16 | +0.54 | 6 of 6 |
+| What managers really did | −1.84 ± 0.28 | −2.33 | 0 of 6 |
+| Perfect hindsight | +14.4 | +15.2 | 6 of 6 |
+
+- **The FLEX rule is a mistake in the app.** It matters most in superflex: +1.2 points per week in Room Temp IQ, but only about +0.2 in the redraft leagues.
+- **The second source is mostly insurance.** On top of the FLEX fix, ESPN's projections added 0.4 points per week overall, but three-quarters of that came from 2021 alone, probably because Sleeper had no projection that year for some players who did play. From 2022 on it added about 0.1, and in the held-back seasons 0.1 ± 0.1.
+- **The machine-learning model learned the past.** Its lead disappeared in the held-back seasons.
+- **Your own starts scored 1.5 ± 0.5 points per week less** than the simple two-source rule across 214 redraft weeks. Part of that is the rule knowing who was inactive. The rest is an argument for overriding it less often.
+- **Late scratches matter more than any model.** Setting a lineup on Friday and never checking again costs 1.1 ± 0.1 points per week.
+- **Playing safe or risky by matchup is worthless.** Win-chance estimates were accurate, but the best choice differed from "most projected points" in 12 of 3,764 matchups.
+
+### Waivers and rest-of-season value
+
+- The app blends preseason value with points scored so far. Replacing half of the result with a version based on weekly projections **predicted the rest of the season better in 8 of 8 seasons** (rank correlation up 0.04). The players it would pick up scored 0.24 ± 0.09 more points per game.
+- Early claims were worth more. A winning claim added about 5 points over the season in weeks 1–4 and under 2 after week 10.
+- Bids over 30% of the budget returned about 18 points on average, against 2 to 5 for smaller ones. There were only 48 of them, and a few hits drive the average.
+- You make far more moves than others (24 a season against 14) for the same total value.
+
+### Chopped
+
+Your two real seasons are the only data, so this leans on a simulator with opponents tuned to spend at the pace yours did. Treat it as a guide.
+
+- **Don't hoard.** Waiting until week 8 to spend cost 5 to 7 points of title chance.
+- **Don't splurge either.** Bidding 1.5 to 2 times what a typical opponent bids was best (+3 to +5). At three times, the gain was gone.
+- **This depends on the room.** If opponents bid about twice as hard, matching them is best. Not hoarding held up either way.
+- **Projections do flag who is in danger,** but weakly. The team that was cut had one of the two lowest projections in 13 of 22 weeks.
+
+---
+
+## 4. Replaying 2026 nine ways
+
+Each cell combines a draft with a season-management style. Other teams keep their real picks, moves and scores unless your changed draft took one of their players. Then they get a replacement and their score changes to match. In the auction, I assumed the real winner would have gone about 8% higher on average.
+
+**Waiver policy for the tool and improved styles:** at most two adds a week in the redraft leagues, and only players nobody else held or claimed. In Chopped they can make up to four adds and must outbid the real winner.
+
+Title chances average over random schedules, and playoffs are simulated from regular-season strength. They differ slightly from the table in section 1, which starts from your real seed.
+
+**P-Vegas (auction):** wins out of 26 / playoff chance / title chance
+
+| Draft | Managed as you did | Current tool | Improved |
+|---|---|---|---|
+| **What you did** | **17 / 100% / 23%** | 16 / 100% / 22% | 16 / 100% / 31% |
+| Current tool | 11 / 27% / 3% | 11 / 43% / 5% | 12 / 50% / 6% |
+| Improved | 10 / 25% / 2% | 11 / 46% / 6% | 12 / 49% / 7% |
+
+**Boomers (snake):** wins out of 28
+
+| Draft | Managed as you did | Current tool | Improved |
+|---|---|---|---|
+| **What you did** | **18 / 94% / 20%** | 18 / 95% / 19% | 17 / 83% / 15% |
+| Current tool | 18 / 92% / 23% | 17 / 76% / 18% | 19 / 94% / 25% |
+| Improved | 17 / 77% / 17% | 16 / 65% / 13% | 18 / 84% / 19% |
+
+**ESPN (snake):** wins out of 14
+
+| Draft | Managed as you did | Current tool | Improved |
+|---|---|---|---|
+| **What you did** | **8 / 95% / 14%** | 5 / 82% / 11% | 7 / 88% / 14% |
+| Current tool | 6 / 76% / 13% | 6 / 83% / 16% | 6 / 84% / 17% |
+| Improved | 7 / 87% / 20% | 7 / 91% / 25% | 7 / 90% / 24% |
+
+**Chopped:** weeks survived / chance of winning
+
+| Draft | Managed as you did | Current tool | Improved |
+|---|---|---|---|
+| **What you did** | **7 / 0%** | 7 / 0% | 10 / 0% |
+| Current tool | 6.8 / 5% | 7.0 / 10% | 8.0 / 16% |
+| Improved | 6.5 / 5% | 6.3 / 5% | 6.9 / 8% |
+
+**What this shows:**
+
+- **Your P-Vegas auction beat both models by a wide margin.** Changing the assumed extra bid from 3% to 25% did not change that.
+- **In Boomers the current tool's draft came out slightly ahead of the improved one.** The players it reached for happened to do well in 2026. Over eight earlier seasons it was the other way round in 7.
+- **Improved management beat the current tool's management in 7 of the 9 redraft comparisons** on points per week, by 0.3 to 4 points.
+- **The replay treats your seat fairly.** An "average opponent" placed in it scored about the league average.
+
+This is one season with a wide spread of outcomes. It illustrates the models; it doesn't test them.
+
+---
+
+## 5. Data sources
+
+| Source | Measured result | Verdict |
+|---|---|---|
+| ESPN weekly projections (free) | +0.4 points per week on top of the FLEX fix, but only +0.1 ± 0.1 on held-back seasons | **Backup for gaps.** Cheap to add, not a proven edge |
+| **The room's own ADP** (free, already in the app) | Drives most of the snake gain | **Use the right format.** The app always uses half-PPR, even for ESPN's full PPR and superflex |
+| Weekly projections for rest-of-season value (free) | Better in 8 of 8 seasons | **Use** |
+| FantasyPros expert rankings | No gain in drafts, +0.1 to +0.2 per week in lineups | Skip |
+| Vegas game lines (free) | +0.05 points per week | Skip |
+| Usage and expected points (free) | No gain over projections | Skip |
+| Opponent matchup ratings | +0.03 points per week | Skip |
+| Injury history | No reliable gain in drafts | Skip, as the app already concluded |
+| Fantasy Football Calculator ADP (free) | Worse than the room's own ADP | Backup only |
+| Betting player props (paid) | Not tested | Optional, see below |
+
+**Player props** are the one paid source I'd consider. [The Odds API](https://the-odds-api.com/) lists plans from $30 a month for 20,000 credits and $59 for 100,000, with [historical props from May 2023](https://the-odds-api.com/historical-odds-data/). By my estimate one $59 month would cover a backtest of the 2023–25 seasons, five markets, one snapshot per game. I'd expect little: on held-back seasons, every signal I added on top of two projection sources gained 0.2 points per week or less.
+
+**Licenses:** the [expected-points data](https://github.com/ffverse/ffopportunity) is shared under CC BY-SA 4.0. I couldn't confirm terms for the FantasyPros rankings that [DynastyProcess](https://github.com/dynastyprocess/data) republishes, so I have not put any raw data in the repository. This matters only if the app is ever distributed.
+
+### What others have found (read, not measured)
+
+I read search summaries of these, not the full papers.
+
+- Fantasy Football Analytics found that [averaging several projection sources beat every single source](https://www.r-bloggers.com/2016/03/who-has-the-best-fantasy-football-projections-2016-update/), and that [weighting sources by past accuracy added nothing](https://www.r-bloggers.com/2017/03/who-has-the-best-fantasy-football-projections-2017-update/). My results point the same way, but the gain was too small to confirm.
+- [Becker and Sun (2016)](https://econpapers.repec.org/RePEc:bpj:jqsprt:v:12:y:2016:i:1:p:17-30:n:1) optimize the draft and weekly lineups together and report promising results. I found no published test showing it beats ADP.
+- [Lee and Liu (2022)](https://doi.org/10.1017/s1930297500008901) found that drafters are swayed by the pick just before theirs. My opponent model doesn't include that.
+- Guillotine-league guides [advise saving FAAB](https://www.fantasylife.com/articles/guillotine-leagues/how-to-manage-your-faab-in-guillotine-league-fantasy-football). My simulator agrees with avoiding splurges but not with long waits. I found no published data either way.
+
+---
+
+## 6. Roadmap
+
+**Ready before the August 2027 drafts**
+
+| # | Change | Gain (range) | Confidence | Data needed | Effort | Files |
+|---|---|---|---|---|---|---|
+| 1 | Snake board and plan rank by 50% our value, 50% room ADP, minus half the cost of waiting. Set replacement level halfway into the bench | +3 to +4 title points (0 to +7) | Medium-high | Already in the app | Medium | `engine/market.py`, `engine/snake_plan.py`, `engine/replacement.py`, `api/board.py`, `api/app.py` |
+| 2 | Use ADP in the league's own format | Included in 1; no clear gain alone | High (it's a bug) | Already in the app | Small | `api/app.py` line 1010 |
+| 3 | Opponent model: spread that grows through the draft, plus roster needs | 0 to +0.5 on top of 1 | Medium | Fitted values are in the [research README](../../scripts/research/README.md) | Small | `engine/market.py`, `engine/snake_plan.py` |
+| 4 | Fix the 2026 bye weeks: 30 of 32 are wrong. Load them from the schedule instead | Display only | High | Free schedule file | Small | `domain/constants.py` |
+| 5 | Auction: show our value and this room's usual price side by side | Unproven | Low | Past P-Vegas auctions | Medium | `engine/auction.py`, `api/board.py` |
+
+**Ready before week 1**
+
+| # | Change | Gain (range) | Confidence | Data needed | Effort | Files |
+|---|---|---|---|---|---|---|
+| 6 | Fill FLEX by projected points | +0.2 points a week in redraft, +1.2 in superflex | High | None | Small | `engine/weekly_lineup.py` |
+| 7 | Add ESPN weekly projections as a second source and backup | About +0.1 points a week in a normal season, more if Sleeper has gaps | Medium | ESPN's public player feed | Medium | `ingest/espn/`, `ingest/projections.py`, `engine/weekly_lineup.py` |
+| 8 | Alert you before kickoff if a starter is inactive | Up to +1.1 points a week, only if you'd have missed it | High | Injury status near kickoff | Medium | `api/app.py`, `engine/weekly_lineup.py` |
+| 9 | Blend weekly projections into rest-of-season value | Under +1 title point | High on direction, low on size | Same as 7 | Medium | `engine/ros_value.py` |
+| 10 | Chopped: show each team's risk of being cut, and warn when you're hoarding FAAB | Unproven | Low | Already in the app | Medium | New screen |
+
+**Don't build:** a machine-learning lineup model, safe-or-risky lineup advice, matchup or Vegas adjustments, durability in drafts, stars-and-scrubs advice, nomination strategy, or drafting from expert rankings.
+
+**One defect I checked that needs no fix:** the app counts an 18-week season as 18 games. That makes rest-of-season totals run high, but it doesn't change the order of players.
+
+### What the app should record next season
+
+These can't be recovered later, and each one limited this research:
+
+1. **Preseason projections and ADP on the day of each draft,** from both sources. ESPN overwrites its file.
+2. **Weekly projections twice a week:** Friday, and an hour before kickoff. This would finally separate skill from knowing who was inactive.
+3. **What the app recommended and what you did,** for every pick, bid, lineup and claim.
+4. **Every auction bid, not just the winner,** if Sleeper's live feed shows them. That would settle the biggest unknown in the auction.
+5. **Losing FAAB bids,** where the league shows them.
+
+I archived this season's perishable files, but the archive (about 190 MB) sits only in this worktree's git-ignored `data/research/raw` folder. **It disappears if the worktree is removed,** so copy it somewhere permanent.
+
+---
+
+## 7. Trying to disprove these findings
+
+| Finding | How I attacked it | Result |
+|---|---|---|
+| Snake: mixing in ADP helps | Dropped the best season; rebuilt it on dated expert rankings; made opponents half to four times as random; simulated worlds where only projections or only the market is right | **Survived.** Between +1.7 and +5.1 in every version that used the room's ADP. **It failed with another site's ADP.** ESPN's held-back seasons are positive but weak, and the change lost ground in some years (most in Boomers in 2020 and ESPN in 2023) |
+| Lineups: FLEX by projected points | Dropped the best season; redraft leagues only; shuffled the labels, which should show nothing | **Survived.** Ahead in all six seasons, +0.30 without the best one, about zero with shuffled labels |
+| Lineups: a second projection source | Dropped the best season; measured it on top of the FLEX fix | **Mostly failed.** One season (2021) made three-quarters of the gain, so I downgraded it to a backup |
+| 2026 was mostly luck | Changed how much regular-season strength carries over; shuffled schedules | **Survived** for the playoff teams. It never applied to Room Temp IQ |
+| Auction: mix and bid 10% under | Clean rerun, held-back seasons | **Failed.** The gain on held-back seasons fell from +1.2 in my first run to 0.0, so I dropped the recommendation |
+
+**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 4 and the stronger-bidding Chopped test in section 3, which are separate checks.
+
+## 8. What I still don't know
+
+- **Whether the auction idea works.** Eight seasons can't settle a 2-point gain, and I can't see losing bids.
+- **How well ESPN's old projections reflect what was known on draft day.** Next year's snapshots would answer it.
+- **How much of your P-Vegas auction was skill.** It beat both models easily in 2026, but your five earlier auctions there landed between 2.4 points a week below the median team and 3.7 above.
+- **Whether the snake gain holds in the ESPN league.** The held-back result there is too noisy to say.
+- **Dynasty.** I diagnosed those leagues but tested no dynasty strategy.
