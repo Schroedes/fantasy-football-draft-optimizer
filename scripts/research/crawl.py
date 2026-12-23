@@ -2,6 +2,7 @@
 
     python scripts/research/crawl.py discover [minutes]      settings of every league found -> cache/pool.parquet
     python scripts/research/crawl.py older [minutes]         the same managers' 2019-2024 leagues, which adds seasons
+    python scripts/research/crawl.py dynasty [minutes]       long-lived 12-team superflex dynasty leagues: week-1 rosters, offseason trades, drafts
     python scripts/research/crawl.py download [minutes]      history, drafts, rosters and moves of the picked leagues
 
 Sleeper's API is public and read-only, and asks for under 1000 calls a minute; this stays near 500. PRIVACY: responses carry
@@ -106,6 +107,13 @@ def slim(kind, d):
              "ts": x.get("status_updated"), "created": x.get("created"), "picks": len(x.get("draft_picks") or []), "faab": len(x.get("waiver_budget") or [])} for x in d or []]
 
 
+def slim_trades(d):
+    """Completed trades with the picks in them, by roster number: [season, round, original roster, from roster, to roster]."""
+    return [{"ts": x.get("status_updated"), "rids": x.get("roster_ids") or [], "adds": x.get("adds") or {}, "faab": len(x.get("waiver_budget") or []),
+             "picks": [[int(p["season"]), p["round"], p["roster_id"], p["previous_owner_id"], p["owner_id"]] for p in x.get("draft_picks") or []]}
+            for x in d or [] if x.get("type") == "trade" and x.get("status") == "complete"]
+
+
 def path(lid):
     return POOL / f"{lid}.json.gz"
 
@@ -193,7 +201,44 @@ def download_older(minutes):
         print(f"{name}: {n} league-seasons, {CALLS[0]} calls so far", flush=True)
 
 
+DYN = RAW / "pool_dynasty"
+
+
+def dynasty(minutes):
+    """Leagues reaching back to 2022 or earlier, with every later season, so a traded pick can be followed to the player it became."""
+    stop = time.monotonic() + 60 * minutes
+    d = pd.concat([pd.read_parquet(CACHE / f"{n}.parquet") for n in ("pool", "pool_older")]).drop_duplicates("league_id")
+    d = d[(d.type == 2) & (d.best_ball != 1) & (d.teams == 12) & d.slots.str.contains("SUPER_FLEX") & ~d.slots.str.contains("IDP|DL|LB|DB") & d.status.isin(["complete", "post_season", "in_season"])]
+    prev = {r.league_id: r.prev for r in d.itertuples()}
+
+    def root(i):
+        while prev.get(i) in prev:
+            i = prev[i]
+        return i
+    d["root"] = d.league_id.map(root)
+    d = d[d.groupby("root").season.transform("min") <= 2022].sort_values(["root", "season"])
+    print(f"{d.root.nunique()} leagues, {len(d)} seasons: {d.groupby('season').size().to_dict()}", flush=True)
+    DYN.mkdir(parents=True, exist_ok=True)
+
+    def one(row):
+        f = DYN / f"{row['league_id']}.json.gz"
+        if f.exists() or time.monotonic() > stop:
+            return int(f.exists())
+        i = row["league_id"]
+        o = {"league": clean({k: v for k, v in row.items() if k != "hop"}), "drafts": slim("drafts", get(f"league/{i}/drafts"))}
+        for x in o["drafts"][:3]:
+            x["picks"] = slim("picks", get(f"draft/{x['draft_id']}/picks")) if x["status"] == "complete" else []
+        o["week1"] = slim("matchups", get(f"league/{i}/matchups/1"))
+        o["trades"] = slim_trades(get(f"league/{i}/transactions/1"))  # Sleeper files the whole offseason under week 1
+        tmp = f.with_suffix(".tmp")
+        tmp.write_bytes(gzip.compress(json.dumps(o).encode()))
+        tmp.replace(f)
+        return 1
+    with ThreadPoolExecutor(12) as ex:
+        print(f"dynasty: {sum(ex.map(one, d.to_dict('records')))} league-seasons, {CALLS[0]} calls", flush=True)
+
+
 if __name__ == "__main__":
     t = time.time()
-    {"discover": discover, "older": older, "download": download, "download_older": download_older}[sys.argv[1]](float(sys.argv[2]) if len(sys.argv) > 2 else 15)
+    {"discover": discover, "older": older, "download": download, "download_older": download_older, "dynasty": dynasty}[sys.argv[1]](float(sys.argv[2]) if len(sys.argv) > 2 else 15)
     print(f"{CALLS[0]} calls in {time.time() - t:.0f}s")

@@ -19,6 +19,8 @@ Research report, 23 December 2026. **Updated after checking the main findings ag
 | 3 | **Lineups:** warn about late scratches, average ESPN's projections with Sleeper's, and fill superflex by projected points | about +2 points if you would otherwise miss late scratches; the second source adds about 0.2 points per week; the superflex fix 1 to 2 points per week | High |
 | 4 | **Snake:** mix the room's own ADP into the rankings | 0 to +4 points; it did not hold up in other leagues' drafts | Low |
 
+**For your dynasty leagues:** fix the app's rookie-pick values, which are close to random and can make giving away a good pick look like a gain. Then trade by the app's player values, and in GDK sell future picks for players who help now. Each plan is worth about 1 point of title chance a season, and only if you don't overpay (section 3).
+
 An average team in a 12-team league wins 8% of the time. **The app's current draft plan is already strong:** placed in real seats of 437 real snake drafts, it won 20.7% against 11.7% for the managers who sat there, with everything after the draft handled the same way. Fed only dated expert rankings, the lead was smaller (+4.3 ± 1.0). Following the plan matters more than any tweak to it.
 
 **3. Which data sources are worth adding?** **ESPN's weekly projections**, averaged with Sleeper's: +0.2 points per week in 258 league-seasons I hadn't used before. The room's own auction prices are worth using too, and the app can already read them. Vegas lines, matchup ratings, usage stats, expert rankings, injury history and a machine-learning model did not add enough to justify building them.
@@ -86,7 +88,7 @@ I trust an idea when both test beds agree.
 - **Kickers and defenses are left out** of the draft tests.
 - **Simulated opponents are a bit too easy,** especially in the auction, so trust the differences and not the levels.
 
-I tried roughly 160 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
+I tried roughly 190 variants in all. With that many, a few will look good by chance, so I recommend a setting only if its neighbors work too.
 
 ---
 
@@ -206,6 +208,50 @@ This leans on a simulator with opponents tuned to spend at the pace of your two 
 - **Projections do flag who is in danger,** but weakly. The team that was cut had one of the two lowest projections in 13 of 22 weeks.
 
 ---
+
+### Dynasty (GDK and Room Temp IQ)
+
+**How I tested it.** I started from the real rosters of 240 superflex dynasty league-seasons (12 teams, 2021–26) and gave one team a trading plan. That team made up to three one-for-one trades a year, or sold or bought its next first- and second-round picks. Every other team only held its players and drafted rookies. Then I played out every season to 2026 and compared title chances with holding.
+
+"Market price" is the dated expert dynasty ranking on the day. Only one possible trade in ten was open to me. In the main test the other manager also had to come out ahead: if I gave up the 40th-ranked player, I got back one ranked 47th to 53rd.
+
+| Plan | Year 1 | Year 2 | Year 3 | Years 4–6 | All years |
+|---|---|---|---|---|---|
+| **Trade for players the app values more than the market does** | +0.7 ± 0.2 | +1.1 ± 0.4 | +1.6 ± 0.7 | −0.1 ± 1.2 | **+0.8 ± 0.3** |
+| **Sell next year's first and second for players** | +0.8 ± 0.2 | +1.6 ± 0.6 | +1.7 ± 0.7 | −0.1 ± 0.9 | **+0.9 ± 0.4** |
+| Trade by this year's rankings only | +0.9 ± 0.1 | +0.5 ± 0.3 | +0.2 ± 0.9 | −2.8 ± 0.6 | 0.0 ± 0.5 |
+| Buy youth for two years, then win now | −1.7 ± 0.3 | −2.2 ± 0.4 | +1.7 ± 0.6 | +1.8 ± 0.5 | −0.5 ± 0.4 |
+| Always buy youth | −1.7 ± 0.3 | −2.2 ± 0.4 | −2.1 ± 0.3 | −1.8 ± 0.8 | −1.8 ± 0.2 |
+| Buy picks with players | −1.9 ± 0.4 | −2.7 ± 0.5 | −2.8 ± 0.7 | −3.6 ± 1.0 | −2.8 ± 0.4 |
+| Random trades (a check) | −0.8 ± 0.3 | −0.9 ± 0.2 | −1.9 ± 0.5 | −3.8 ± 0.5 | −1.5 ± 0.4 |
+
+Numbers are points of title chance per season. Holding wins 8.3%. The first row uses an age curve fitted only on earlier seasons. The app's own curve was fitted on the test seasons, and gave about the same answer (+0.7 ± 0.5).
+
+- **Price decides everything.** At exact market price the first two plans gain about 2 points a season. If you overpay by twice as much as in the table (giving up the 40th-ranked player for one ranked 56th to 62nd), trading by the app's values loses half a point and selling picks gains only half a point.
+- **The app's dynasty player values are good.** At equal market price, the player the app preferred produced more that season and the next, in every season tested. No formula I tried was clearly better.
+- **Picks aren't overpriced, just slow.** Over three years, an average first returned about as much as the player it was traded for. But it returned much less in the first season, in 6 of 6 seasons.
+- **Picks sell for a steady price.** A first bought a player ranked around 60 to 65 in the superflex dynasty rankings, and a second one around 120 to 135. Your leaguemates pay about that or a little more. Your own August trade in GDK, a 2027 first and Tez Johnson for Derrick Henry (ranked 92nd), was below the usual return.
+
+**What this means for each of your teams**
+
+| | Strong team, like GDK | Weak team, like Room Temp IQ |
+|---|---|---|
+| Sell future picks | **Yes:** +1.0 ± 0.3 a season | No real gain: +0.2 ± 0.3 |
+| Trade by the app's values | **Yes:** +0.7 ± 0.2 | **Yes:** +1.0 ± 0.3 |
+| Two-year rebuild | No: −1.9 ± 0.5 | Reasonable: about −0.4 in years 1 and 2, then +2.7 ± 0.5 in year 3 |
+
+For 2027 alone, trading by the app's values is the better plan for Room Temp IQ. A rebuild only makes sense if you're aiming at 2029.
+
+**The app's rookie-pick values need replacing.** They came from a handful of drafts and are mostly noise: pick 1.02 is worth −12, pick 1.08 −54 and pick 1.12 +21. In 635 real rookie drafts, simply using the pick number ordered picks better in 5 of 5 classes (correlation 0.87 against 0.66). The trade screen adds these numbers up, so **giving away a good pick can look like a gain to you.** Replacement values on the app's own scale:
+
+| Pick | 1.01 | 1.02 | 1.03 | 1.04 | 1.06 | 1.08 | 1.10 | 1.12 | 2.03 | 2.06 and later |
+|---|---|---|---|---|---|---|---|---|---|---|
+| App now | 37 | −12 | 15 | 17 | 8 | −54 | 16 | 21 | −34 | −14 to −80 |
+| Should be about | 74 | 70 | 66 | 57 | 34 | 26 | 23 | 21 | 14 | 0 |
+
+Players below replacement have the same problem: throwing one in should count as zero, not as a loss for the side receiving him.
+
+**What this can't tell you:** there are only six seasons, and only three of them inform years 4–6. Rivals never trade with each other. I tested one-for-one deals only, not two-for-one deals, startup drafts or GDK's tight-end bonus. My first version gave the tested team cleaner lineup information than its rivals. The random-trades check exposed that, and I fixed it before producing any number shown here.
 
 ## 4. Checking the findings against public leagues
 
@@ -361,6 +407,14 @@ I read search summaries of these, not the full papers.
 | 9 | Blend weekly projections into rest-of-season value, for waivers and trade targets | +0.3 points a week per pickup, up to +1.8 per good trade | High on direction, low on size | Same as 7 | Medium | `engine/ros_value.py` |
 | 10 | Chopped: show each team's risk of being cut, and warn when you're hoarding FAAB | Teams that hoarded won less often in 169 real seasons (18% against 23%), which may not be cause and effect | Low to medium | Already in the app | Medium | New screen |
 
+**Dynasty, any time before the 2027 trading season**
+
+| # | Change | Gain (range) | Confidence | Data needed | Effort | Files |
+|---|---|---|---|---|---|---|
+| 11 | Replace the rookie-pick values with the smooth table in section 3 | Stops bad advice on pick trades; not converted to title chance | High (the current numbers are noise) | None | Small | `domain/constants.py`, `engine/pick_value.py` |
+| 12 | In trades, count below-replacement players and picks as zero, never negative | Same | High | None | Small | `engine/trade_value.py`, `engine/trade_targets.py` |
+| 13 | Show each player's dynasty market rank beside the app's value, and point out players the app likes more than the market | About +1 title point a season (0 to +2), if you don't overpay | Medium | Free dated expert rankings; check their terms first | Medium | `engine/trade_targets.py`, `api/app.py` |
+
 **Worth an experiment, not a feature yet:** a machine-learning trade score using nflverse data, run quietly beside the simple formula in 2027 and compared at the end of the season.
 
 **Don't build:** stars-first bidding, a machine-learning lineup model (at best +0.2 points a week, no better than a simple weighted average), safe-or-risky lineup advice, matchup or Vegas adjustments, durability in drafts, nomination strategy, or drafting from expert rankings.
@@ -388,10 +442,11 @@ I archived this season's perishable files, but the archive (about 190 MB) sits o
 | Snake: mixing in ADP helps | Dropped the best season; rebuilt it on dated expert rankings; made opponents half to four times as random; simulated worlds where only projections or only the market is right; then replayed it in 437 real drafts from other leagues | **Did not survive.** It gained nothing in other leagues' drafts. Before that it had passed: between +1.7 and +5.1 in every version that used the room's ADP. **It failed with another site's ADP.** ESPN's held-back seasons are positive but weak, and the change lost ground in some years (most in Boomers in 2020 and ESPN in 2023) |
 | Lineups: FLEX by projected points | Dropped the best season; redraft leagues only; shuffled the labels, which should show nothing | **Survived only for superflex** (section 4). In your leagues it was ahead in all six seasons, +0.30 without the best one, about zero with shuffled labels |
 | Lineups: a second projection source | Dropped the best season; measured it on top of the FLEX fix | **Failed at first, then supported** by +0.2 in 258 new league-seasons. One season (2021) made three-quarters of the gain |
+| Dynasty: trade by the app's values; sell future picks | Honest age curve; worse prices; 90% of trades refused; dropped 2023; half PPR; early against late seasons; other leagues and random draws | **Survived** at up to about 15% over market price, ahead in every version. **Failed** at 30% for trading by the app's values |
 | 2026 was mostly luck | Changed how much regular-season strength carries over; shuffled schedules | **Survived** for the playoff teams. It never applied to Room Temp IQ |
 | Auction: mix and bid 10% under | Clean rerun, held-back seasons | **Mixed.** It gained in other leagues' auctions, but in your room the gain on held-back seasons fell from +1.2 in my first run to 0.0 |
 
-**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 5 and the stronger-bidding Chopped test in section 3, which are separate checks, and the two machine-learning follow-ups in section 3 and the public-league check in section 4, which I added afterwards.
+**A bug I found by rerunning:** tied players were sorted in a random order, so numbers changed slightly between runs. Three runs gave the Boomers snake gain as +3.3, +3.4 and +3.9. I fixed it, added a test and reran everything from an empty cache. Every number here comes from that final run, except the alternative auction assumptions in section 5 and the stronger-bidding Chopped test in section 3, which are separate checks, and the two machine-learning follow-ups in section 3, the dynasty tests in section 3 and the public-league check in section 4, which I added afterwards.
 
 ## 9. What I still don't know
 
@@ -399,4 +454,4 @@ I archived this season's perishable files, but the archive (about 190 MB) sits o
 - **How well ESPN's old projections reflect what was known on draft day.** Next year's snapshots would answer it.
 - **How much of your P-Vegas auction was skill.** It beat both models easily in 2026, but your five earlier auctions there landed between 2.4 points a week below the median team and 3.7 above.
 - **Whether the snake mix helps at all.** Tests disagree, and only more seasons can settle it.
-- **Dynasty.** I diagnosed those leagues but tested no dynasty strategy. The league search found more than 2,000 public dynasty league-seasons, so there is now data to try.
+- **Dynasty beyond simple trades.** Two-for-one deals, startup drafts and tight-end bonuses are untested, and six seasons can't say much about what happens after year 3.

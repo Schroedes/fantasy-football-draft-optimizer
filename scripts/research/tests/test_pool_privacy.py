@@ -1,4 +1,5 @@
 """The league search must never write down who anyone is."""
+import gzip
 import json
 
 import crawl
@@ -24,9 +25,16 @@ def test_saved_details_have_no_personal_fields():
     assert crawl.slim("picks", [p])[0][5] == 55 and crawl.slim("tx", [t])[0]["bid"] == 7
 
 
+def test_saved_trades_have_no_personal_fields():
+    t = {**PERSONAL, "type": "trade", "status": "complete", "roster_ids": [1, 2], "adds": {"4034": 2}, "metadata": {"notes": SECRET}, "consenter_ids": [1, 2],
+         "draft_picks": [{**PERSONAL, "season": "2027", "round": 1, "roster_id": 5, "previous_owner_id": 1, "owner_id": 2}]}
+    out = crawl.slim_trades([t])
+    assert SECRET not in json.dumps(out) and out[0]["picks"] == [[2027, 1, 5, 1, 2]]
+
+
 def test_nothing_personal_on_disk():
-    files = sorted(crawl.POOL.glob("*.json.gz"))[::25]
+    files = sorted(crawl.POOL.glob("*.json.gz"))[::25] + sorted(crawl.DYN.glob("*.json.gz"))[::25]
     for f in files:
-        o = crawl.read(f.name[:-8])
-        assert set(o) <= {"league", "weekly", "drafts", "matchups", "tx"}
+        o = json.loads(gzip.decompress(f.read_bytes()))
+        assert set(o) <= {"league", "weekly", "drafts", "matchups", "tx", "week1", "trades"}
         assert not set(PERSONAL) & (set(o["league"]) | {k for d in o["drafts"] for k in d})

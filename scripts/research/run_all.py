@@ -23,6 +23,7 @@ STEPS = [
     ["exp_auction.py real"], ["exp_auction.py synth"], ["exp_auction.py synth --hold"],
     ["chopped.py"], ["chopped.py --real"], ["replay.py --placebo --reps 120"], ["stress.py snake"],
     ["pool_snake.py opponents", "|", "pool_auction.py"], ["pool_snake.py replay"], ["pool_chopped.py --sim"], ["pool_moves.py"], ["pool_moves.py superflex"],
+    ["dynasty.py"], ["dynasty_picks.py"], ["dynasty_sim.py 40"],
 ]
 
 
