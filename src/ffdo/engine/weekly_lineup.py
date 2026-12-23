@@ -118,8 +118,9 @@ def diff(
     in: a starter it merely relabels (WR to FLEX) is not a change. Each
     player missing from the current lineup is paired with the one he puts on
     the bench, and starters stay where they are unless he can't fit without
-    one moving. `delta` is that pair's difference in projected points, so it
-    is the gain once any such move is made too.
+    one moving. `delta` is that pair's difference in projected points. It is
+    only gained once the row's `moves` are made too, so never show it
+    without them.
 
     A change that needs a player whose game has started is "missed".
     """
@@ -197,35 +198,47 @@ def diff(
             lineup[slot] = pid
             status_of[pid] = "missed"
 
-    def benched_by(slot: int) -> str | None:
-        """Who sits once this slot's new player is in, following any starter
-        he pushes to another slot. Read off the finished lineup, because a
-        later change can alter an earlier one's pairing."""
+    def follow(slot: int) -> tuple[tuple[tuple[str, int], ...], str | None]:
+        """The starters pushed to other slots by this slot's new player, in
+        order, and who sits in the end. Read off the finished lineup, because
+        a later change can alter an earlier one's pairing."""
+        moves: list[tuple[str, int]] = []
         out = current[slot]
         while out is not None and out in lineup:
-            out = current[lineup.index(out)]
-        return out
+            slot = lineup.index(out)
+            moves.append((out, slot))
+            out = current[slot]
+        return tuple(moves), out
 
     rows: list[SlotDiff] = []
     for i, label in enumerate(slots):
         best = lineup[i] if lineup[i] in status_of else None
+        if best is None:
+            rows.append(SlotDiff(
+                slot_index=i, slot_label=label, status="match",
+                current_player_id=current[i], optimal_player_id=None, delta=0.0))
+            continue
+        moves, benched = follow(i)
         rows.append(SlotDiff(
-            slot_index=i, slot_label=label,
-            status=status_of[best] if best is not None else "match",
+            slot_index=i, slot_label=label, status=status_of[best],
             current_player_id=current[i], optimal_player_id=best,
-            delta=(round(value_of(best) - value_of(benched_by(i)), 1)
-                   if best is not None else 0.0)))
+            delta=round(value_of(best) - value_of(benched), 1),
+            moves=moves, benched_player_id=benched))
     return rows
 
 
 def suggested_lineup(rows: Iterable[SlotDiff]) -> dict[int, str | None]:
-    """The current lineup with `diff`'s suggested swaps made, by slot index.
+    """The current lineup with `diff`'s suggested changes made, by slot index.
 
     This is what the lineup ledger saves, so following the advice on screen
     is scored as followed. `optimal_slots` can list the same starters in
     other slots, which nobody was told to do. "missed" changes are left out:
     it was already too late to advise them.
     """
-    return {row.slot_index: (row.optimal_player_id if row.status == "suggested_swap"
-                             else row.current_player_id)
-            for row in rows}
+    rows = list(rows)
+    lineup = {row.slot_index: row.current_player_id for row in rows}
+    for row in rows:
+        if row.status == "suggested_swap":
+            lineup[row.slot_index] = row.optimal_player_id
+            lineup.update({slot: pid for pid, slot in row.moves})
+    return lineup

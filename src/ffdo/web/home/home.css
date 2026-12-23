@@ -106,6 +106,9 @@
 .home-roster-row .nm { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-roster-row.swap-out { color: var(--amber); }
 .home-roster-row.swap-out .nm { text-decoration: line-through; text-decoration-color: var(--amber); opacity: 0.65; }
+/* Every step has to be readable, so this one wraps instead of being cut off. */
+.home-roster-row.reshuffle { color: var(--amber); }
+.home-roster-row.reshuffle .nm { color: inherit; white-space: normal; }
 .home-roster-row .val { font-family: var(--font-mono); color: var(--muted); font-size: 11px; }
 
 .home-flags { display: flex; flex-direction: column; gap: 6px; }

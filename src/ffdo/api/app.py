@@ -118,6 +118,14 @@ def _active_only(points: dict[str, float], profiles: dict) -> dict[str, float]:
     return {pid: pts for pid, pts in points.items() if profiles[pid].active}
 
 
+def _moves_json(row, league, profiles: dict) -> list[dict]:
+    """The starters who change slots to make a lineup suggestion fit."""
+    return [{"player_id": pid,
+             "name": profiles[pid].full_name if pid in profiles else pid,
+             "to_slot": league.starting_slots[slot]}
+            for pid, slot in row.moves]
+
+
 def _adp_formats(league) -> tuple[str, ...]:
     """Sleeper's redraft ADP columns for this league, closest format first.
 
@@ -1621,7 +1629,9 @@ def create_app() -> FastAPI:
                  "status": d.status,
                  "current": _player_json(d.current_player_id),
                  "optimal": _player_json(d.optimal_player_id),
-                 "delta": d.delta}
+                 "delta": d.delta,
+                 "moves": _moves_json(d, lg, profiles),
+                 "benched": _player_json(d.benched_player_id)}
                 for d in diff_rows
             ],
             "ledger": {"recorded_at": record.recorded_at, "followed": record.followed},
@@ -1726,7 +1736,9 @@ def create_app() -> FastAPI:
                  "status": d.status,
                  "current": _player_json(d.current_player_id),
                  "optimal": _player_json(d.optimal_player_id),
-                 "delta": d.delta}
+                 "delta": d.delta,
+                 "moves": _moves_json(d, lg, profiles),
+                 "benched": _player_json(d.benched_player_id)}
                 for d in diff_rows
             ],
             "ledger": {"recorded_at": record.recorded_at, "followed": record.followed},
@@ -2266,6 +2278,9 @@ def create_app() -> FastAPI:
                 "value": round(vp.vor, 1) if vp else 0.0,
                 "status": d.status,
                 "swap_to": swap_to,
+                "moves": _moves_json(d, lg, profiles),
+                "benched": (profiles[d.benched_player_id].full_name
+                            if d.benched_player_id in profiles else d.benched_player_id),
             }
 
         flags = {}
@@ -2394,6 +2409,9 @@ def create_app() -> FastAPI:
                 "value": round(vp.vor, 1) if vp else 0.0,
                 "status": d.status,
                 "swap_to": swap_to,
+                "moves": _moves_json(d, lg, profiles),
+                "benched": (profiles[d.benched_player_id].full_name
+                            if d.benched_player_id in profiles else d.benched_player_id),
             }
 
         standings_rank = _standings_rank(rosters)

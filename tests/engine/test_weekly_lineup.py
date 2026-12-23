@@ -399,9 +399,13 @@ def test_diff_fills_an_empty_slot_with_a_replacement_level_player():
 
 
 def _swaps(slots, points, current, locked=()):
-    """Diff rows that aren't "match", as (slot, status, out, in, gain).
+    """Diff rows that aren't "match", as (slot, status, out, in, gain)."""
+    return [(r.slot_label, r.status, r.current_player_id, r.optimal_player_id, r.delta)
+            for r in _diff_rows(slots, points, current, locked) if r.status != "match"]
 
-    Player ids start with their position ("wr_a"); each plays for a team
+
+def _diff_rows(slots, points, current, locked=()):
+    """Player ids start with their position ("wr_a"); each plays for a team
     named after himself, so `locked` is a list of player ids.
     """
     profiles = {pid: _profile(pid, pid.split("_")[0].upper(), team=pid) for pid in points}
@@ -411,8 +415,7 @@ def _swaps(slots, points, current, locked=()):
     rows = weekly_lineup.diff(current, weekly_lineup.optimal_slots(valued, league),
                               frozenset(locked), valued, profiles, league)
     assert [r.current_player_id for r in rows] == list(current)
-    return [(r.slot_label, r.status, r.current_player_id, r.optimal_player_id, r.delta)
-            for r in rows if r.status != "match"]
+    return rows
 
 
 def test_diff_finds_an_upgrade_when_the_best_starter_sits_in_flex():
@@ -482,3 +485,35 @@ def test_suggested_lineup_is_the_current_one_with_only_the_suggested_swaps_made(
             SlotDiff(2, "RB", "missed", "rb_b", "rb_a", 4.0),   # too late to advise
             SlotDiff(3, "FLEX", "match", None, None, 0.0)]
     assert weekly_lineup.suggested_lineup(rows) == {0: "qb_a", 1: "wr_c", 2: "rb_b", 3: None}
+
+
+_MOVE_CASE = (("QB", "WR", "SUPER_FLEX"),
+              {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0, "wr_b": 10.0},
+              ("qb_a", "wr_b", "wr_a"))
+
+
+def test_diff_says_which_starter_moves_and_who_sits():
+    """Only putting qb_b in for wr_a would lose 3 points. The 2-point gain
+    needs wr_a at WR and wr_b on the bench, so the row has to say so."""
+    row = _diff_rows(*_MOVE_CASE)[2]
+    assert row.optimal_player_id == "qb_b"
+    assert row.moves == (("wr_a", 1),)   # to slot 1, WR
+    assert row.benched_player_id == "wr_b"
+
+
+def test_diff_direct_swap_has_no_moves_and_benches_the_player_in_that_slot():
+    row = _diff_rows(("WR",), {"wr_a": 15.0, "wr_b": 10.0}, ("wr_b",))[0]
+    assert row.moves == ()
+    assert row.benched_player_id == "wr_b"
+
+
+def test_diff_move_into_an_empty_slot_benches_nobody():
+    row = _diff_rows(("QB", "WR", "SUPER_FLEX"), {"qb_a": 20.0, "qb_b": 12.0, "wr_a": 15.0},
+                     ("qb_a", None, "wr_a"))[2]
+    assert (row.optimal_player_id, row.moves, row.benched_player_id, row.delta) == (
+        "qb_b", (("wr_a", 1),), None, 12.0)
+
+
+def test_suggested_lineup_makes_the_moves_too():
+    assert weekly_lineup.suggested_lineup(_diff_rows(*_MOVE_CASE)) == {
+        0: "qb_a", 1: "wr_a", 2: "qb_b"}

@@ -43,14 +43,18 @@ def lineup_metric(
         if o.followed == "full":
             continue
         stats = weekly_points.get((o.season, o.week), {})
-        for i, want in o.recommended.items():
-            got = o.actual[i] if i < len(o.actual) else None
-            if got == want or want is None:
-                continue
-            want_pts = score_stats(stats[want], scoring_settings) if want in stats else 0.0
-            got_pts = (score_stats(stats[got], scoring_settings)
-                      if got is not None and got in stats else 0.0)
-            points_left += max(0.0, want_pts - got_pts)
+        # Whole lineups, not slot by slot: a starter who only changes slots
+        # scores the same either way. A slot with no recommendation says
+        # nothing about the player in it, so he counts on neither side.
+        wanted = {pid for pid in o.recommended.values() if pid is not None}
+        replaced = {pid for i, pid in enumerate(o.actual)
+                    if pid is not None and pid not in wanted
+                    and o.recommended.get(i) is not None}
+        gained = sum(score_stats(stats[pid], scoring_settings)
+                     for pid in wanted - set(o.actual) if pid in stats)
+        lost = sum(score_stats(stats[pid], scoring_settings)
+                   for pid in replaced if pid in stats)
+        points_left += max(0.0, gained - lost)
 
     return {
         "weeks_resolved": len(outcomes),

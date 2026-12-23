@@ -481,6 +481,8 @@ def test_lineup_ledger_scores_a_followed_reshuffle_as_fully_followed(monkeypatch
     assert [(d["slot_label"], d["current"]["player_id"], d["optimal"]["player_id"])
             for d in first["diff"] if d["status"] == "suggested_swap"] == [
         ("WR", "p_wr3", "p_wr2")]
+    wr_row = first["diff"][2]
+    assert (wr_row["moves"], wr_row["benched"]["player_id"]) == ([], "p_wr3")
 
     fake_now[0] = 61.0   # past the schedule cache's TTL
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _recording_client(
@@ -490,8 +492,9 @@ def test_lineup_ledger_scores_a_followed_reshuffle_as_fully_followed(monkeypatch
 
 
 def test_lineup_espn_ledger_saves_the_swaps_shown(monkeypatch, tmp_path):
-    """p_wr only fits FLEX, so the screen shows p_wr in for p_rb there. The
-    best lineup also lists p_rb at RB, which the screen doesn't show."""
+    """p_wr only fits FLEX, so p_rb moves from there to RB and p_rb2 sits.
+    The lineup and home screens both get the whole change, and the ledger
+    saves it."""
     store = LeagueStore(tmp_path / "ffdo.db")
     store.upsert(_tracked(
         league_key="espn:E1:2026", provider="espn", provider_league_id="E1", roster_id=1,
@@ -516,4 +519,12 @@ def test_lineup_espn_ledger_saves_the_swaps_shown(monkeypatch, tmp_path):
     assert [(d["slot_label"], d["current"]["player_id"], d["optimal"]["player_id"])
             for d in body["diff"] if d["status"] == "suggested_swap"] == [
         ("FLEX", "p_rb", "p_wr")]
-    assert ledger.get("espn:E1:2026", 2026, 10).recommended == {0: "p_qb", 1: "p_rb2", 2: "p_wr"}
+    flex = body["diff"][2]
+    assert flex["moves"] == [{"player_id": "p_rb", "name": "R B", "to_slot": "RB"}]
+    assert flex["benched"]["player_id"] == "p_rb2"
+    assert ledger.get("espn:E1:2026", 2026, 10).recommended == {0: "p_qb", 1: "p_rb", 2: "p_wr"}
+
+    card = TestClient(create_app()).get("/api/leagues/espn:E1:2026/home-summary").json()
+    flex = card["starters"][2]
+    assert (flex["swap_to"], flex["benched"]) == ("W R", "R B2")
+    assert [(m["name"], m["to_slot"]) for m in flex["moves"]] == [("R B", "RB")]
