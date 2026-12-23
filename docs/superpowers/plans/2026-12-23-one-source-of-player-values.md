@@ -27,7 +27,8 @@
 2. ESPN returns an odd payload (no `players`, a player without `stats`, a non-dict): treated as ESPN being down or that player being skipped, never a crash. (Task 4)
 3. Past-season stats are down in a dynasty league: trade, waiver and home pages still load, still using age. (Task 3)
 4. A rostered player has no season projection: he is left out as today, with no error. (Task 2)
-5. ESPN projects 0 for a player Sleeper still projects: Sleeper's number is used, not half of it. (Task 4)
+5. Sleeper's stats feed is down all day: pages load at normal speed after the first try. (Task 5)
+6. ESPN projects 0 for a player Sleeper still projects: Sleeper's number is used, not half of it. (Task 4)
 
 ---
 
@@ -105,3 +106,24 @@ Request (checked live on 2026-12-23, no login needed): `{BASE}/seasons/{season}/
 - [ ] **Step 6: Docs.** Tick package C in `docs/roadmap.md`. In `README.md`, in the paragraph about the Lineup tab, add: "Weekly projections for quarterbacks, running backs, receivers and tight ends average Sleeper's and ESPN's; if one is down, the other is used." Correct code comments that say no ESPN projection source exists.
 - [ ] **Step 7: Run all tests.** They pass.
 - [ ] **Step 8: Commit** "Average ESPN's weekly projections with Sleeper's".
+
+### Task 5: Count every player's points so far
+
+**Files:** Modify `src/ffdo/ingest/sleeper/historical_weekly_stats.py`, `src/ffdo/api/app.py`. Test: `tests/ingest/sleeper/test_historical_weekly_stats.py`, `tests/api/test_player_values.py`.
+
+**Interfaces:**
+- Produces: `season_to_date(sleeper, season: int, through_week: int) -> dict[str, dict[str, float]]` in `historical_weekly_stats.py`: each player's stats summed over weeks 1 to `through_week`, using the existing `fetch`.
+- Produces: closure `_points_so_far(lg, through_week: int, league_points: dict[str, float]) -> dict[str, float]` in `create_app()`. It scores `season_to_date` with `score_stats(stats, lg.scoring_settings)`. Sleeper league: `{**league_points, **scored}`. ESPN league: `{**scored, **league_points}`. With `through_week` 0 it returns `league_points` without a request.
+- The stats are cached for an hour per `(lg.season, through_week)`. On a cache miss the closure opens and closes its own `SleeperClient`, because the ESPN pages learn the week only after closing theirs.
+- A failure (`httpx.HTTPError` or `RuntimeError`) in this fetch or in `_past_season_stats` logs a warning and is remembered for 15 minutes: until then the page neither requests that data nor logs again.
+
+- [ ] **Step 1: Write failing tests.**
+  - Reader: two weeks of stats sum per player and per stat; a player in only one week is included; `through_week` 0 makes no request.
+  - Sleeper league, week 10: two free agents have equal projections, one with weekly stats and one without. On `/waivers`, the mapping passed to `recommend_adds` values the productive one higher in a dynasty league.
+  - A rostered player whose league points cover only weeks 8 and 9 gets the points from all nine weeks. A player missing from the weekly stats keeps his league points.
+  - ESPN league: a rostered player keeps ESPN's points when the scored stats differ; a free agent gets the scored points.
+  - Outage: with `/stats/nfl/regular/` raising, every page that values players returns 200, and a second request makes no further call to those URLs. After 15 minutes (use the cache's injectable clock) it tries again.
+- [ ] **Step 2: Run them** and confirm they fail.
+- [ ] **Step 3: Implement**, using `_points_so_far` at every place that passes `actuals` to `rest_of_season_values`. Leave the scorecard endpoint as it is.
+- [ ] **Step 4: Run all tests.** They pass.
+- [ ] **Step 5: Commit** "Count every player's points so far, not only rostered ones".

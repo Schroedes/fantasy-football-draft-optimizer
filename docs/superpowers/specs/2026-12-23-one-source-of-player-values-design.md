@@ -1,14 +1,15 @@
 # One source of player values (roadmap package C)
 
-Approved 2026-12-23. Evidence: `docs/research/optimizer-research-report.md`, items 7 and 9 and section 3 "Dynasty".
+Approved 2026-12-23. Extended the same day: count every player's points so far. Evidence: `docs/research/optimizer-research-report.md`, items 7 and 9 and section 3 "Dynasty".
 
 ## Why
 
-The same player gets different values on different screens, because `api/app.py` values players in nine places and fetches weekly projections in four, each with its own inputs. Three of those differences give bad advice:
+The same player gets different values on different screens, because `api/app.py` values players in nine places and fetches weekly projections in four, each with its own inputs. Four problems give bad advice:
 
 - Trade suggestions and the home page never value free agents, so waiver flags on the home page never appear.
 - The waiver screen compares free agents with your roster only, not the other teams'. In a real one-QB league that made its five best adds all quarterbacks.
 - Trade screens ignore age in dynasty leagues. The research tested values with the age curve, which only the season page uses.
+- Points so far come from league rosters, so a free agent counts as having scored nothing. That undervalues productive free agents in dynasty leagues and overrates idle ones late in other leagues.
 
 ## Goals
 
@@ -21,6 +22,8 @@ The same player gets different values on different screens, because `api/app.py`
 
 - **Who is valued:** every player with a season projection, whoever owns them. Replacement level then never depends on the screen.
 - **Dynasty:** the age curve always applies. Injury history applies when past seasons' stats can be fetched. If they can't, values are computed without it and a warning is logged; the page still loads.
+- **Points so far:** every player's come from Sleeper's weekly stats, scored with the league's settings. In three real leagues this matched the league's own points in 12,943 of 12,946 player-weeks; the other three were off by 1. In a Sleeper league the league's own number is used only for a player missing from those stats, because it leaves out weeks when nobody rostered him. In an ESPN league ESPN's own number wins where there is one, because our ESPN scoring table is incomplete for kickers and defenses.
+- **Stats outages:** if weekly stats can't be fetched, only the league's own points are used and a warning is logged. A failed fetch of weekly or past-season stats isn't tried again for 15 minutes, so an outage can't slow every page load.
 - **Averaging:** per stat, not per point total, so any league's scoring works. ESPN's reader supplies a fixed list of offense stats; for those, a stat one source leaves out counts as 0. Any other stat keeps Sleeper's number.
 - **Missing players:** if only one source projects a player (any non-zero offense stat), that source is used alone. The research tested exactly this.
 - **Outages:** if one source is down, the other is used and a warning is logged. If both are down, the page fails as it does today. ESPN gets 10 seconds in total, and the result is cached for 15 minutes either way, so an outage can't slow every page load.
