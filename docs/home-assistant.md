@@ -25,15 +25,59 @@ If port 8000 is already taken, change it under the app's **Configuration** tab.
 Skip this to start fresh and reconnect your leagues in the browser. Importing
 keeps your league list, logins, and recommendation and draft-grade history.
 
-1. Start the app on Home Assistant once, so its config folder exists.
-2. Stop the copy running on your PC.
-3. Install the **Samba share** app, open `\\homeassistant.local` from Windows,
+First, start the app on Home Assistant once so its config folder exists, and
+stop the copy running on your PC.
+
+### With PowerShell
+
+Windows includes `ssh` and `scp`. Set up access once:
+
+1. Copy your public SSH key. If you don't have one, run
+   `ssh-keygen -t ed25519` first.
+
+   ```powershell
+   Get-Content "$HOME\.ssh\id_ed25519.pub" | Set-Clipboard
+   ```
+
+2. In Home Assistant, install the **Terminal & SSH** app. Under its
+   **Configuration** tab, paste the key into `authorized_keys`.
+3. In the same tab's **Network** section, set the port to `22`. Save, then start
+   the app.
+
+Then, from this project's folder on your PC:
+
+1. Copy the database over. Type `yes` if asked whether to trust the device.
+
+   ```powershell
+   scp data\ffdo.db root@homeassistant.local:/app_configs/ffdo.db
+   ```
+
+2. Move it into the app's folder, whose name starts with a code that Home
+   Assistant generates:
+
+   ```powershell
+   ssh root@homeassistant.local 'mv /app_configs/ffdo.db /app_configs/*_ffdo/'
+   ```
+
+   If this reports no such directory, the app has not been started yet.
+
+3. Restart the app. Its log should say `Imported ffdo.db`.
+
+If `homeassistant.local` isn't found, use the device's IP address. When you're
+done, clear the port and restart **Terminal & SSH** to turn remote SSH off
+again. Never forward port 22 on your router.
+
+### With Samba
+
+1. Install the **Samba share** app, open `\\homeassistant.local` from Windows,
    and open `app_configs`, then the folder ending in `_ffdo`.
-4. Copy `data/ffdo.db` from the PC into that folder.
-5. Restart the app. Its log should say `Imported ffdo.db`.
+2. Copy `data/ffdo.db` from the PC into that folder.
+3. Restart the app. Its log should say `Imported ffdo.db`.
+
+### What the import does
 
 The import replaces the current database, keeps the old one as
-`ffdo.db.before-import`, and removes the file from the shared folder. The PC and
+`ffdo.db.before-import`, and removes the file from the config folder. The PC and
 Home Assistant copies do not sync afterwards.
 
 ## Reach it away from home
