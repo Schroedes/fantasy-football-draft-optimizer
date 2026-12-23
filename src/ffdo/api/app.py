@@ -489,6 +489,25 @@ def create_app() -> FastAPI:
             proj, _adp = proj_mod.parse(raw, season, allow_contaminated=True)
             return proj
 
+    def _past_season_stats(sleeper: client_mod.SleeperClient, lg: TrackedLeague):
+        """Every finished season's stat lines since 2021, for dynasty injury
+        history. `None` for other formats, and when any season can't be
+        fetched: values then go without injury history rather than with part
+        of it."""
+        if lg.resolved_format != "dynasty":
+            return None
+        try:
+            return {
+                season: _player_history_cache_for(season).get(
+                    lambda season=season: player_history_mod.fetch_season(sleeper, season))
+                for season in range(2021, lg.season)
+            }
+        except (httpx.HTTPError, RuntimeError) as exc:
+            logging.getLogger("ffdo.api").warning(
+                "past-season stats fetch failed for %s (%s) -- "
+                "valuing without injury history", lg.league_key, exc)
+            return None
+
     def _load_teams(sleeper: client_mod.SleeperClient, league_id: str):
         return teams_mod.parse(
             sleeper.get_json(f"{client_mod.V1}/league/{league_id}/rosters"),
@@ -1293,7 +1312,7 @@ def create_app() -> FastAPI:
         return out
 
     def _assemble_season(lg, nfl, through_week, rosters, profiles, proj_anchor,
-                         actuals, standings_rank, capital, history) -> dict:
+                         actuals, standings_rank, capital, season_stats) -> dict:
         """The one payload builder both providers end in. Everything above
         this point is provider-specific fetching; everything from here down
         is the same code for Sleeper and ESPN, because both branches have
@@ -1304,7 +1323,7 @@ def create_app() -> FastAPI:
         # inside it.
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week, history=history)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         # Warms the `needs_attention` signal the `/api/leagues` switcher
         # reads -- best-effort and side-effect-only: this endpoint's own
@@ -1385,18 +1404,7 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
-            # Fetched here, while `sleeper` is still open -- ESPN's own
-            # rosters (and thus the player ids `history_for` needs to filter
-            # to) aren't known until later in this function, but the raw
-            # per-season stat lines are cacheable and player-agnostic, so
-            # there's no reason to defer the fetch itself, only the filter.
-            season_stats = None
-            if lg.resolved_format == "dynasty":
-                season_stats = {
-                    season: _player_history_cache_for(season).get(
-                        lambda season=season: player_history_mod.fetch_season(sleeper, season))
-                    for season in range(2021, lg.season)
-                }
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             # `RuntimeError` for the same exhausted-retry reason as
             # `_sleeper_discover`'s arm -- ffdo.ingest.http raises a plain
@@ -1433,15 +1441,9 @@ def create_app() -> FastAPI:
         # capital panel is absent for ESPN leagues of every format -- an
         # honest gap rather than an implicit-ownership table that would be
         # silently wrong the moment anyone traded a pick.
-        # `history_for` is a pure reshaping step, so it's computed here, now
-        # that ESPN's own roster player-ids are finally known, rather than
-        # up where `season_stats` was fetched (`sleeper` is closed by now).
-        history = None
-        if season_stats is not None:
-            all_pids_for_history = {pid for r in rosters for pid in r.player_ids}
-            history = player_history_mod.history_for(all_pids_for_history, season_stats)
         return _assemble_season(lg, nfl, through_week, rosters, profiles,
-                                proj_anchor, actuals, _standings_rank(rosters), None, history)
+                                proj_anchor, actuals, _standings_rank(rosters), None,
+                                season_stats)
 
     @app.get("/api/leagues/{league_key}/season")
     def get_season(league_key: str) -> dict:
@@ -1494,15 +1496,7 @@ def create_app() -> FastAPI:
                         "season: traded-picks fetch failed for %s, "
                         "draft_capital omitted", lg.league_key)
 
-            history = None
-            if lg.resolved_format == "dynasty":
-                season_stats = {
-                    season: _player_history_cache_for(season).get(
-                        lambda season=season: player_history_mod.fetch_season(sleeper, season))
-                    for season in range(2021, lg.season)
-                }
-                all_pids_for_history = {pid for r in rosters for pid in r.player_ids}
-                history = player_history_mod.history_for(all_pids_for_history, season_stats)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             # Both halves are load-bearing: `ffdo.ingest.http.
             # get_json_with_retry` raises a plain `RuntimeError` once retries
@@ -1516,7 +1510,7 @@ def create_app() -> FastAPI:
 
         return _assemble_season(lg, nfl, through_week, rosters, profiles,
                                 proj_anchor, actuals, _standings_rank(rosters),
-                                capital, history)
+                                capital, season_stats)
 
     def _lineup_espn(lg: TrackedLeague) -> dict:
         """ESPN's weekly-lineup view. Roster identity (who's on the team,
@@ -1739,9 +1733,7 @@ def create_app() -> FastAPI:
         """Rosters + valuation for an ESPN league, crosswalked to Sleeper
         player ids -- the same fetch `_lineup_espn`/`_waivers_espn` each
         already repeat independently, matching this file's established
-        no-shared-fetch-across-endpoints convention. No dynasty age-curve
-        history (matches `_load_trade_targets_context`'s precedent for
-        this weight of computation)."""
+        no-shared-fetch-across-endpoints convention."""
         cred = _require_espn_credential("trades")
 
         sleeper = client_mod.SleeperClient()
@@ -1749,6 +1741,7 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -1778,7 +1771,7 @@ def create_app() -> FastAPI:
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
         return rosters, valued, profiles
 
     def _evaluate_trade_espn(lg: TrackedLeague, payload: dict) -> dict:
@@ -1861,6 +1854,7 @@ def create_app() -> FastAPI:
             rosters = rosters_mod.fetch(sleeper, lg.provider_league_id)
             through_week = _through_week(nfl)
             actuals = actuals_mod.points_so_far(sleeper, lg.provider_league_id, through_week)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
         finally:
@@ -1868,7 +1862,7 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         side_a = payload.get("side_a") or {}
         side_b = payload.get("side_b") or {}
@@ -2004,6 +1998,7 @@ def create_app() -> FastAPI:
                     logging.getLogger("ffdo.api").warning(
                         "trade-builder: traded-picks fetch failed for %s, picks omitted",
                         lg.league_key)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
         finally:
@@ -2011,7 +2006,7 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         picks_by_owner: dict[int, list] = {}
         if capital:
@@ -2093,6 +2088,7 @@ def create_app() -> FastAPI:
                     logging.getLogger("ffdo.api").warning(
                         "trade-targets: traded-picks fetch failed for %s, picks omitted",
                         lg.league_key)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError):
             return None
         finally:
@@ -2100,7 +2096,7 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
         free_agent_ids = waiver_value_mod.free_agents(set(profiles.keys()), rosters)
 
         return rosters, valued, profiles, free_agent_ids, your_picks
@@ -2163,6 +2159,7 @@ def create_app() -> FastAPI:
                     "home-summary: schedule fetch failed for %s week %s (%s) -- "
                     "treating nothing as locked", lg.league_key, nfl_now.week, exc)
                 games = []
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -2216,7 +2213,7 @@ def create_app() -> FastAPI:
         all_pids = {pid for r in rosters for pid in r.player_ids}
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         standings_rank = _standings_rank(rosters)
         power_rows = power_ranking_mod.rank(
@@ -2543,6 +2540,7 @@ def create_app() -> FastAPI:
             actuals = actuals_mod.points_so_far(sleeper, lg.provider_league_id, through_week)
             real_trades = transactions_mod.fetch_trades(
                 sleeper, lg.provider_league_id, season=lg.season, through_week=nfl.week)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
         finally:
@@ -2550,7 +2548,7 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         # A trade can be years old -- a player long since dropped/traded
         # again has no live roster to be found on, but still has a Sleeper
@@ -2637,6 +2635,7 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -2689,7 +2688,7 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
@@ -2772,6 +2771,7 @@ def create_app() -> FastAPI:
                 if lg.roster_id is not None else [])
 
             all_player_ids = set(profiles)
+            season_stats = _past_season_stats(sleeper, lg)
         except HTTPException:
             raise
         except (httpx.HTTPError, RuntimeError) as exc:
@@ -2788,7 +2788,7 @@ def create_app() -> FastAPI:
 
         valued = player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=actuals, through_week=through_week)
+            actuals=actuals, through_week=through_week, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
