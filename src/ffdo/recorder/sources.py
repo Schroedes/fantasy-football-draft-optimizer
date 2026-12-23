@@ -23,8 +23,7 @@ _SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreb
 _SLEEPER_QUERY = ("?season_type=regular&position[]=QB&position[]=RB"
                   "&position[]=WR&position[]=TE&position[]=DEF"
                   "&position[]=K")
-_ADP_PREFIX = "adp_"
-_NO_ADP = 999
+_NO_ADP = 999  # the season feed sends this for "none", the weekly feed 1000
 _OWNERSHIP = ("averageDraftPosition", "auctionValueAverage", "percentOwned", "percentStarted")
 
 
@@ -79,15 +78,20 @@ def _numeric(stats: dict[str, Any]) -> dict[str, float]:
             if isinstance(value, (int, float)) and not isinstance(value, bool)}
 
 
+def _is_adp(key: str) -> bool:
+    # Not a prefix test: the weekly feed has keys like pos_adp_dd_ppr.
+    return "adp_" in key
+
+
 def _sleeper(url: str, *, adp_counts: bool) -> dict:
     players, projected = [], False
     for row in _expect(fetch_json(url), list, "Sleeper projections"):
         if not isinstance(row, dict) or not row.get("player_id"):
             continue
         stats = {key: value for key, value in _numeric(row.get("stats") or {}).items()
-                 if not (key.startswith(_ADP_PREFIX) and value == _NO_ADP)}
-        has_adp = any(key.startswith(_ADP_PREFIX) for key in stats)
-        has_projection = any(key != "gp" and not key.startswith(_ADP_PREFIX) for key in stats)
+                 if not (_is_adp(key) and value >= _NO_ADP)}
+        has_adp = any(_is_adp(key) for key in stats)
+        has_projection = any(key != "gp" and not _is_adp(key) for key in stats)
         if not (has_projection or (adp_counts and has_adp)):
             continue
         projected = projected or has_projection

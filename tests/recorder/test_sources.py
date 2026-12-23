@@ -133,6 +133,24 @@ def test_sleeper_week_keeps_injury_status(serve):
         "https://api.sleeper.app/projections/nfl/2026/16?season_type=regular&")
 
 
+def test_positional_adp_is_not_a_projection(serve):
+    serve([
+        _sleeper_row("1", {"pass_yd": 250.1}),
+        _sleeper_row("2", {"gp": 1.0, "pos_adp_dd_ppr": 12.0}),
+    ])
+
+    assert [p["id"] for p in sources.sleeper_week(2026, 16)["players"]] == ["1"]
+
+
+def test_placeholder_adp_is_dropped(serve):
+    serve([_sleeper_row("1", {"pass_yd": 1000.0, "adp_dd_ppr": 1000.0, "adp_ppr": 999.0,
+                              "pos_adp_dd_ppr": 1000.0, "adp_std": 998.5})])
+
+    [player] = sources.sleeper_week(2026, 16)["players"]
+
+    assert player["stats"] == {"pass_yd": 1000.0, "adp_std": 998.5}
+
+
 # -- ESPN projections -------------------------------------------------------
 
 def test_espn_week_picks_the_matching_projection(serve):
