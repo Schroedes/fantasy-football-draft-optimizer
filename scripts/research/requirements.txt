@@ -1,0 +1,11 @@
+numpy
+scipy
+pandas
+pyarrow
+numba
+httpx
+scikit-learn
+lightgbm
+pytest
+matplotlib
+pyreadr

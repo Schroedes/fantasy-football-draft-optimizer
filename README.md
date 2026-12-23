@@ -48,6 +48,8 @@ bench when it wasn't, how your trades have played out since, your FAAB
 claim win rate and bid efficiency, and a grade breakdown for your own
 draft picks.
 
+What's planned for 2027, and why, is in the [roadmap](docs/roadmap.md).
+
 ## Running it
 
 Install dependencies:
