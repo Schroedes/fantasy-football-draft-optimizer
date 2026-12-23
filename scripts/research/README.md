@@ -47,6 +47,14 @@ Run each with `.venv-research/Scripts/python.exe scripts/research/<command>`. Th
 | Chopped | `chopped_history.py`, `chopped.py [--real]` |
 | Nine-way 2026 replay | `replay.py --placebo --reps 120` (auction check: `replay.py pvegas --steal .03`) |
 | Attempts to break the findings | `stress.py snake`, `stress.py lineup`, `stress.py season` |
+| Checks against other people's public leagues | `pool_snake.py opponents`, `pool_snake.py replay`, `pool_auction.py` (`STEAL=.03` or `.25` for the bidding check), `pool_chopped.py --sim`, `pool_moves.py [superflex]` |
+
+## Public leagues
+
+`crawl.py` finds public Sleeper leagues through leaguemates and their leaguemates, two steps out and no further: `discover`, `older`, `download`, `download_older`,
+each with an optional limit in minutes. It can be stopped and restarted. It stays well under Sleeper's limit of 1,000 calls a minute; run one at a time, or lower `CRAWL_RATE`.
+It saves only listed fields (settings, drafts, rosters, scores, moves). Usernames, manager IDs, league names and chat are held in memory at most, never written.
+`test_pool_privacy.py` checks that. `pool.py` loads the files.
 
 ## Tests
 

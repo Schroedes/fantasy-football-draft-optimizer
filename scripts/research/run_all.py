@@ -22,6 +22,7 @@ STEPS = [
     ["exp_snake.py synth boomers --hold"], ["exp_snake.py synth espn --hold"],
     ["exp_auction.py real"], ["exp_auction.py synth"], ["exp_auction.py synth --hold"],
     ["chopped.py"], ["chopped.py --real"], ["replay.py --placebo --reps 120"], ["stress.py snake"],
+    ["pool_snake.py opponents", "|", "pool_auction.py"], ["pool_snake.py replay"], ["pool_chopped.py --sim"], ["pool_moves.py"], ["pool_moves.py superflex"],
 ]
 
 
@@ -37,7 +38,8 @@ def go(cmd):
 if __name__ == "__main__":
     if "--clean" in sys.argv:
         for f in [*(RES / "cache").glob("*"), *(RES / "logs").glob("*.txt"), *RES.glob("*.csv"), *RES.glob("*.json")]:
-            f.unlink()
+            if f.name not in ("pool.parquet", "pool_older.parquet") and not f.name.startswith("crawl_"):  # the league search: only the network can rebuild it
+                f.unlink()
     (RES / "logs").mkdir(exist_ok=True)
     (RES / "cache").mkdir(exist_ok=True)
     bad = 0
