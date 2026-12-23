@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -20,6 +21,8 @@ from typing import Any
 from ffdo.recorder.scrub import scrub
 
 RECORDINGS_PATH = Path("data") / "recordings.sqlite"
+
+_log = logging.getLogger(__name__)
 
 # Only these mean the file itself is bad. "Locked", "disk full" and the like
 # must never cause a good file to be set aside.
@@ -53,6 +56,11 @@ _KEY = "kind = ? AND slot = ? AND source = ? AND league_key = ?"
 def _stamp(at: datetime | None) -> str:
     """UTC ISO text, so that sorting the text sorts by time."""
     return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+
+
+def _is_damage(exc: sqlite3.DatabaseError) -> bool:
+    # The low byte is the primary result code. An error raised by a wrapper has none.
+    return getattr(exc, "sqlite_errorcode", 0) & 0xFF in _DAMAGED
 
 
 def _dumps(value: Any) -> str:
@@ -105,23 +113,50 @@ class RecordingStore:
 
     @contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
-        """One transaction on a connection that is always closed afterwards."""
+        """One transaction on a connection that is always closed afterwards.
+
+        A damaged file is set aside wherever the damage shows. On opening, a new
+        file takes over at once; during an operation the error still reaches the
+        caller, and the next call starts the new file.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             conn = self._connect()
         except sqlite3.DatabaseError as exc:
-            # The low byte is the primary result code.
-            if exc.sqlite_errorcode & 0xFF not in _DAMAGED:
+            if not _is_damage(exc):
                 raise
             self._set_aside()
             conn = self._connect()
-        with closing(conn), conn:
-            yield conn
+        try:
+            with closing(conn), conn:
+                yield conn
+        except sqlite3.DatabaseError as exc:
+            if _is_damage(exc):
+                self._set_aside()
+            raise
+
+    def _is_damaged(self) -> bool:
+        uri = f"{self._path.resolve().as_uri()}?mode=rw"  # never creates the file
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=self._timeout)) as conn:
+                return conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+        except sqlite3.DatabaseError as exc:
+            return _is_damage(exc)
 
     def _set_aside(self) -> None:
         """Keep the damaged file for recovery and free its name."""
+        # Look again first: another process may already have replaced the file,
+        # or the error may have come from a different one (a backup target).
+        if not self._is_damaged():
+            return
         now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-        self._path.rename(self._path.with_name(f"{self._path.stem}.corrupt-{now}.sqlite"))
+        stem = f"{self._path.stem}.corrupt-{now}"
+        aside = self._path.with_name(f"{stem}.sqlite")
+        number = 1
+        while aside.exists():  # a rename on Linux would silently overwrite it
+            number += 1
+            aside = self._path.with_name(f"{stem}-{number}.sqlite")
+        self._path.rename(aside)
 
     @property
     def started_at(self) -> datetime:
@@ -168,17 +203,17 @@ class RecordingStore:
                 f"WHERE {where} ORDER BY r.captured_at, r.rowid",
                 tuple(used.values()),
             ).fetchall()
-        return [self._recording(row) for row in rows]
+        return list(self._readable(rows))
 
     def latest(self, kind: str, source: str, league_key: str = "") -> Recording | None:
-        with self._open() as conn:
-            row = conn.execute(
-                "SELECT r.*, p.data FROM recordings r JOIN payloads p USING (sha256) "
-                "WHERE kind = ? AND source = ? AND league_key = ? "
-                "ORDER BY r.captured_at DESC, r.rowid DESC LIMIT 1",
-                (kind, source, league_key),
-            ).fetchone()
-        return self._recording(row) if row is not None else None
+        """The newest recording that can still be read."""
+        with self._open() as conn, closing(conn.execute(
+            "SELECT r.*, p.data FROM recordings r JOIN payloads p USING (sha256) "
+            "WHERE kind = ? AND source = ? AND league_key = ? "
+            "ORDER BY r.captured_at DESC, r.rowid DESC",
+            (kind, source, league_key),
+        )) as rows:
+            return next(self._readable(rows), None)
 
     def index(self, limit: int | None = None) -> list[Recording]:
         """What has been recorded, newest first, without reading any payload."""
@@ -189,6 +224,15 @@ class RecordingStore:
                 (-1 if limit is None else limit,),
             ).fetchall()
         return [self._recording(row) for row in rows]
+
+    def _readable(self, rows: Iterable[sqlite3.Row]) -> Iterator[Recording]:
+        """Recordings for `rows`, leaving out any whose payload is beyond reading."""
+        for row in rows:
+            try:
+                yield self._recording(row)
+            except (zlib.error, ValueError) as exc:
+                _log.warning("Skipping unreadable recording %s/%s/%s: %s",
+                             row["kind"], row["slot"], row["source"], exc)
 
     @staticmethod
     def _recording(row: sqlite3.Row) -> Recording:

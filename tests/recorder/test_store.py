@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import zlib
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
@@ -224,3 +225,94 @@ def test_cache_round_trip(store):
     store.cache_put("schedule", [2], at=T0 + timedelta(days=1))
 
     assert store.cache_get("schedule") == ([2], T0 + timedelta(days=1))
+
+
+def _wreck_root_page(path, table):
+    """Fill the root page of `table` with 0xFF, leaving the rest of the file readable."""
+    with closing(sqlite3.connect(path)) as conn:
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+        root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = ?",
+                            (table,)).fetchone()[0]
+    data = bytearray(path.read_bytes())
+    data[(root - 1) * size:root * size] = b"\xff" * size
+    path.write_bytes(bytes(data))
+    return bytes(data)
+
+
+@pytest.mark.parametrize("table", ["recordings", "payloads"])
+def test_damage_found_by_a_query_sets_the_file_aside(store, path, table):
+    for i in range(300):
+        store.save("adp", f"slot-{i}", "espn", {"i": i})
+    damaged = _wreck_root_page(path, table)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        store.save("adp", "next", "espn", 1)
+
+    assert store.save("adp", "next", "espn", 1) is True
+    [aside] = path.parent.glob("recordings.corrupt-*.sqlite")
+    assert aside.read_bytes() == damaged
+
+
+def test_damage_found_while_reading_rows_sets_the_file_aside(store, path):
+    for i in range(300):
+        store.save("adp", f"slot-{i}", "espn", {"i": i})
+    _wreck_root_page(path, "recordings")
+
+    with pytest.raises(sqlite3.DatabaseError):
+        store.latest("adp", "espn")
+
+    assert store.latest("adp", "espn") is None
+    assert len(list(path.parent.glob("recordings.corrupt-*.sqlite"))) == 1
+
+
+@pytest.mark.parametrize("bad", [b"not zlib", zlib.compress(b"not json"), zlib.compress(b"\xff")])
+def test_an_unreadable_payload_is_skipped_with_a_warning(store, path, caplog, bad):
+    store.save("adp", "good", "espn", 1, captured_at=T0)
+    store.save("adp", "bad", "espn", 2, captured_at=T0 + timedelta(hours=1))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE payloads SET data = ? WHERE sha256 = "
+                     "(SELECT sha256 FROM recordings WHERE slot = 'bad')", (bad,))
+
+    assert [r.slot for r in store.load()] == ["good"]
+    assert store.latest("adp", "espn").slot == "good"
+    assert "adp/bad/espn" in caplog.text
+
+
+def test_setting_aside_never_overwrites_an_earlier_damaged_file(path, monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return T0
+
+    monkeypatch.setattr("ffdo.recorder.store.datetime", Frozen)
+    path.parent.mkdir(parents=True)
+    store = RecordingStore(path)
+    for content in (b"first damage " * 100, b"second damage " * 100):
+        path.write_bytes(content)
+        store.save("adp", "a", "espn", 1)
+
+    asides = path.parent.glob("recordings.corrupt-*.sqlite")
+    assert sorted(p.read_bytes()[:5] for p in asides) == [b"first", b"secon"]
+
+
+def test_a_healthy_file_is_not_set_aside_for_damage_elsewhere(store, path, tmp_path):
+    """The re-check also covers a second process that saw the old, damaged file."""
+    store.save("adp", "a", "espn", 1)
+    dest = tmp_path / "junk.sqlite"
+    dest.write_bytes(b"not a database" * 100)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        store.backup(dest)
+
+    assert list(path.parent.glob("recordings.corrupt-*")) == []
+    assert store.has("adp", "a", "espn")
+
+
+def test_a_database_error_without_a_code_is_passed_on(store, monkeypatch):
+    def fail():
+        raise sqlite3.DatabaseError("from a wrapper")
+
+    monkeypatch.setattr(store, "_connect", fail)
+
+    with pytest.raises(sqlite3.DatabaseError, match="from a wrapper"):
+        store.has("adp", "a", "espn")
