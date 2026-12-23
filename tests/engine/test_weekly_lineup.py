@@ -474,3 +474,11 @@ def test_diff_fills_two_empty_slots_when_only_one_order_fits_both():
     assert _swaps(("SUPER_FLEX", "QB"), points, (None, None)) == [
         ("SUPER_FLEX", "suggested_swap", None, "te_a", 9.0),
         ("QB", "suggested_swap", None, "qb_a", 20.0)]
+
+
+def test_suggested_lineup_is_the_current_one_with_only_the_suggested_swaps_made():
+    rows = [SlotDiff(0, "QB", "match", "qb_a", None, 0.0),
+            SlotDiff(1, "WR", "suggested_swap", "wr_b", "wr_c", 2.0),
+            SlotDiff(2, "RB", "missed", "rb_b", "rb_a", 4.0),   # too late to advise
+            SlotDiff(3, "FLEX", "match", None, None, 0.0)]
+    assert weekly_lineup.suggested_lineup(rows) == {0: "qb_a", 1: "wr_c", 2: "rb_b", 3: None}

@@ -449,3 +449,71 @@ def test_lineup_ledger_resolves_once_the_week_is_fully_locked(monkeypatch, tmp_p
     # second call's unchanged roster data as `final_actual` can't change
     # that outcome, since no slot was ever actionable to begin with.
     assert resolved["ledger"]["followed"] == "full"
+
+
+_ALL_PRE_GAME = [{**g, "status": "pre_game"} for g in _SCHEDULE_2026]
+
+
+def test_lineup_ledger_scores_a_followed_reshuffle_as_fully_followed(monkeypatch, tmp_path):
+    """The best lineup lists p_wr at WR and p_wr2 at FLEX, but the screen only
+    says "p_wr2 in for p_wr3 at WR". Doing exactly that is following it."""
+    fake_now = [0.0]   # installed before the first request -- see the test above
+    monkeypatch.setattr(app_mod.time, "monotonic", lambda: fake_now[0])
+    wr = _PLAYERS["p_wr"]
+    players = {**_PLAYERS, "p_wr2": wr, "p_wr3": wr}
+    proj = _WEEKLY_PROJ + [{"player_id": "p_wr2", "stats": {"rec_yd": 150.0}},
+                           {"player_id": "p_wr3", "stats": {"rec_yd": 50.0}}]
+
+    def _feeds(starters, status):
+        return {
+            f"{V1}/league/L1/rosters": [{
+                **_ROSTERS[0], "starters": starters,
+                "players": ["p_qb", "p_rb", "p_wr", "p_wr2", "p_wr3"]}],
+            f"{V1}/players/nfl": players,
+            f"{PROJECTIONS}/2026/10": proj,
+            f"{SCHEDULE}/2026": [{**g, "status": status} for g in _SCHEDULE_2026],
+        }
+
+    _seed(monkeypatch, tmp_path, _tracked(),
+          extra=_feeds(["p_qb", "p_rb", "p_wr3", "p_wr"], "pre_game"))
+    client = TestClient(create_app())
+    first = client.get("/api/leagues/sleeper:L1:2026/lineup").json()
+    assert [(d["slot_label"], d["current"]["player_id"], d["optimal"]["player_id"])
+            for d in first["diff"] if d["status"] == "suggested_swap"] == [
+        ("WR", "p_wr3", "p_wr2")]
+
+    fake_now[0] = 61.0   # past the schedule cache's TTL
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _recording_client(
+        _feeds(["p_qb", "p_rb", "p_wr2", "p_wr"], "complete")))
+    resolved = client.get("/api/leagues/sleeper:L1:2026/lineup").json()
+    assert resolved["ledger"]["followed"] == "full"
+
+
+def test_lineup_espn_ledger_saves_the_swaps_shown(monkeypatch, tmp_path):
+    """p_wr only fits FLEX, so the screen shows p_wr in for p_rb there. The
+    best lineup also lists p_rb at RB, which the screen doesn't show."""
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(
+        league_key="espn:E1:2026", provider="espn", provider_league_id="E1", roster_id=1,
+        roster_positions=("QB", "RB", "FLEX", "BN")))
+    store.put_credential(ProviderCredential("espn", "{SWID}", "s2value", "{SWID}", "t"))
+    ledger = LineupLedger(tmp_path / "ffdo.db")
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    monkeypatch.setattr(app_mod, "_LINEUP_LEDGER", ledger)
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient",
+                        _recording_client({f"{SCHEDULE}/2026": _ALL_PRE_GAME}))
+    entries = [{"playerId": pid, "lineupSlotId": slot, "playerPoolEntry": {"player": {"stats": []}}}
+               for pid, slot in ((9001, 0), (9004, 2), (9002, 23), (9003, 20))]
+    team = {**_ESPN_LINEUP_LEAGUE_RAW["teams"][0], "roster": {"entries": entries}}
+    FakeEspn, _calls = _recording_espn_client({
+        "seasons/2026/players": _ESPN_LINEUP_PLAYER_POOL_RAW,
+        "leagues/E1": {**_ESPN_LINEUP_LEAGUE_RAW, "teams": [team]},
+    })
+    monkeypatch.setattr("ffdo.ingest.espn.client.EspnClient", FakeEspn)
+
+    body = TestClient(create_app()).get("/api/leagues/espn:E1:2026/lineup").json()
+
+    assert [(d["slot_label"], d["current"]["player_id"], d["optimal"]["player_id"])
+            for d in body["diff"] if d["status"] == "suggested_swap"] == [
+        ("FLEX", "p_rb", "p_wr")]
+    assert ledger.get("espn:E1:2026", 2026, 10).recommended == {0: "p_qb", 1: "p_rb2", 2: "p_wr"}

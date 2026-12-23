@@ -1594,7 +1594,8 @@ def create_app() -> FastAPI:
             current_starters, optimal, locked_teams, valued, profiles, lg)
 
         record = _LINEUP_LEDGER.record_if_absent(
-            lg.league_key, nfl.season, nfl.week, optimal, current_starters)
+            lg.league_key, nfl.season, nfl.week,
+            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
         if record.followed is None and locked_now:
             _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
             record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)
@@ -1698,7 +1699,8 @@ def create_app() -> FastAPI:
             current_starters, optimal, locked_teams, valued, profiles, lg)
 
         record = _LINEUP_LEDGER.record_if_absent(
-            lg.league_key, nfl.season, nfl.week, optimal, current_starters)
+            lg.league_key, nfl.season, nfl.week,
+            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
         if record.followed is None and locked_now:
             _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
             record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)

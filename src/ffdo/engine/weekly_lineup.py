@@ -216,3 +216,16 @@ def diff(
             delta=(round(value_of(best) - value_of(benched_by(i)), 1)
                    if best is not None else 0.0)))
     return rows
+
+
+def suggested_lineup(rows: Iterable[SlotDiff]) -> dict[int, str | None]:
+    """The current lineup with `diff`'s suggested swaps made, by slot index.
+
+    This is what the lineup ledger saves, so following the advice on screen
+    is scored as followed. `optimal_slots` can list the same starters in
+    other slots, which nobody was told to do. "missed" changes are left out:
+    it was already too late to advise them.
+    """
+    return {row.slot_index: (row.optimal_player_id if row.status == "suggested_swap"
+                             else row.current_player_id)
+            for row in rows}
