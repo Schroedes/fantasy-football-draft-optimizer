@@ -7,3 +7,4 @@ __pycache__/
 data/session.json
 data/ffdo.db
 data/session.json.migrated
+data/research
