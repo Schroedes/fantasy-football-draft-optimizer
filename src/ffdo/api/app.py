@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 import time
@@ -20,6 +22,7 @@ from ffdo.api.lineup_ledger import LineupLedger
 from ffdo.api.store import LeagueStore
 from ffdo.api.trade_ledger import TradeLedger
 from ffdo.api.waiver_ledger import WaiverLedger
+from ffdo.domain.constants import NFL_BYE_WEEKS
 from ffdo.domain.models import NON_STARTING_SLOTS, DiscoveredLeague, TrackedLeague
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -115,6 +118,54 @@ def _active_only(points: dict[str, float], profiles: dict) -> dict[str, float]:
     return {pid: pts for pid, pts in points.items() if profiles[pid].active}
 
 
+# nflverse's free schedule file: every game since 1999, about 2 MB.
+_SCHEDULE_CSV_URL = (
+    "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv")
+
+# The only current team nflverse abbreviates differently from Sleeper.
+_NFLVERSE_TO_SLEEPER_TEAM = {"LA": "LAR"}
+
+
+def _fetch_schedule_csv() -> str:
+    res = httpx.get(_SCHEDULE_CSV_URL, follow_redirects=True, timeout=10.0)
+    res.raise_for_status()
+    return res.text
+
+
+def _parse_bye_weeks(schedule_csv: str, season: int) -> dict[str, int]:
+    """Sleeper team abbreviation -> bye week, from nflverse's schedule file.
+
+    Raises ValueError unless all 32 teams have exactly one week off: a
+    missing or half-published season must not turn into invented byes.
+    """
+    weeks_played: dict[str, set[int]] = {}
+    for row in csv.DictReader(io.StringIO(schedule_csv)):
+        if row.get("season") != str(season) or row.get("game_type") != "REG":
+            continue
+        for team in (row["home_team"], row["away_team"]):
+            team = _NFLVERSE_TO_SLEEPER_TEAM.get(team, team)
+            weeks_played.setdefault(team, set()).add(int(row["week"]))
+
+    season_weeks = set(range(1, max((max(w) for w in weeks_played.values()), default=0) + 1))
+    weeks_off = {team: season_weeks - played for team, played in weeks_played.items()}
+    if len(weeks_off) != 32 or any(len(off) != 1 for off in weeks_off.values()):
+        raise ValueError(f"incomplete {season} schedule ({len(weeks_off)} teams)")
+    return {team: off.pop() for team, off in weeks_off.items()}
+
+
+def _load_bye_weeks(season: int) -> dict[str, int]:
+    """Byes are display-only, so a schedule that can't be fetched or read
+    falls back to the table in `domain.constants` rather than failing the
+    request. A season in neither has no byes to show."""
+    try:
+        return _parse_bye_weeks(_fetch_schedule_csv(), season)
+    except (httpx.HTTPError, csv.Error, KeyError, TypeError, ValueError) as exc:
+        logging.getLogger("ffdo.api").warning(
+            "bye weeks: nflverse schedule unusable for %s (%s) -- using the "
+            "built-in table", season, exc)
+        return NFL_BYE_WEEKS.get(season, {})
+
+
 class _TTLCache:
     """Caches the result of `loader` in-process for `ttl_seconds`.
 
@@ -192,7 +243,7 @@ def create_app() -> FastAPI:
     from ffdo.api import board as board_mod
     from ffdo.domain import models as models_mod
     from ffdo.domain.constants import (
-        DYNASTY_AGE_CURVE, FAAB_BID_CURVE, NFL_BYE_WEEKS, PICK_VALUE_CURVE, SEASON_LENGTH)
+        DYNASTY_AGE_CURVE, FAAB_BID_CURVE, PICK_VALUE_CURVE, SEASON_LENGTH)
     from ffdo.domain.models import DraftPickAsset
     from ffdo.engine import auction, scoring, vor
     from ffdo.engine import pick_value as pick_value_mod
@@ -294,6 +345,9 @@ def create_app() -> FastAPI:
     player_history_caches: dict[int, _TTLCache] = {}
     actuals_caches: dict[tuple[str, int], _TTLCache] = {}
     waiver_claims_caches: dict[tuple[str, int], _TTLCache] = {}
+    # An hour, though the schedule rarely changes: the fallback table is
+    # cached here too, so this also bounds how long an outage outlives itself.
+    bye_week_caches: dict[int, _TTLCache] = {}
 
     def _projections_cache_for(season: int) -> _TTLCache:
         return projections_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -315,6 +369,9 @@ def create_app() -> FastAPI:
 
     def _waiver_claims_cache_for(league_key: str, week: int) -> _TTLCache:
         return waiver_claims_caches.setdefault((league_key, week), _TTLCache(ttl_seconds=900))
+
+    def _bye_week_cache_for(season: int) -> _TTLCache:
+        return bye_week_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
 
     def _player_history_cache_for(season: int) -> _TTLCache:
         # A week, not the hour/day TTLs used elsewhere in this file --
@@ -1103,7 +1160,7 @@ def create_app() -> FastAPI:
 
     def _your_roster_payload(lg, you, valued, profiles, power_payload,
                              standings_rank) -> dict:
-        byes = NFL_BYE_WEEKS.get(lg.season, {})
+        byes = _bye_week_cache_for(lg.season).get(lambda: _load_bye_weeks(lg.season))
         # Slot labels come from the provider's own `starters` array rather
         # than being re-derived from the optimal-lineup fill: this panel
         # shows what the user actually has set, not what they should have

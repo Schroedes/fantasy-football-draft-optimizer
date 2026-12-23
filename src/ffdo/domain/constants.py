@@ -8,19 +8,17 @@ SEASON_LENGTH: Final[dict[int, int]] = {
     2021: 17, 2022: 17, 2023: 17, 2024: 18, 2025: 18, 2026: 18,
 }
 
-# NFL bye weeks by season. Hand-maintained -- update each August when the
-# schedule is released. Team abbreviations match Sleeper's `team` field on
-# PlayerProfile (e.g. "ARI", "BAL", "LAR"). PLACEHOLDER for 2026: drawn from
-# a plausible distribution, NOT yet verified against the real published
-# schedule -- treat every 2026 bye-week value below as provisional until
-# checked.
+# NFL bye weeks by season, under Sleeper's team abbreviations ("LAR", not
+# nflverse's "LA"). This is the fallback: the app loads byes from nflverse's
+# published schedule (`ffdo.api.app._load_bye_weeks`) and uses this table only
+# when that file can't be reached or read. 2026 was generated from the same
+# file on 2026-12-23, and tests/api/test_bye_weeks.py checks it against it.
 NFL_BYE_WEEKS: Final[dict[int, dict[str, int]]] = {
     2026: {
-        "ARI": 8, "ATL": 5, "BAL": 7, "BUF": 7, "CAR": 14, "CHI": 5, "CIN": 10,
-        "CLE": 9, "DAL": 10, "DEN": 12, "DET": 8, "GB": 5, "HOU": 6, "IND": 11,
-        "JAX": 8, "KC": 10, "LAC": 12, "LAR": 8, "LV": 8, "MIA": 12, "MIN": 6,
-        "NE": 14, "NO": 11, "NYG": 11, "NYJ": 9, "PHI": 9, "PIT": 5, "SEA": 8,
-        "SF": 14, "TB": 9, "TEN": 10, "WAS": 12,
+        "ARI": 14, "ATL": 11, "BAL": 13, "BUF": 7, "CAR": 5, "CHI": 10, "CIN": 6, "CLE": 11,
+        "DAL": 14, "DEN": 10, "DET": 6, "GB": 11, "HOU": 8, "IND": 13, "JAX": 7, "KC": 5,
+        "LAC": 7, "LAR": 11, "LV": 13, "MIA": 6, "MIN": 6, "NE": 11, "NO": 8, "NYG": 8,
+        "NYJ": 13, "PHI": 10, "PIT": 9, "SEA": 11, "SF": 8, "TB": 10, "TEN": 9, "WAS": 7,
     },
 }
 
