@@ -14,7 +14,7 @@ from ffdo.api.app import create_app
 from ffdo.api.store import LeagueStore
 from ffdo.api.trade_ledger import TradeLedger
 from ffdo.domain.constants import DYNASTY_AGE_CURVE, SEASON_LENGTH
-from ffdo.domain.models import ProviderCredential, SeasonStatLine
+from ffdo.domain.models import ProviderCredential, SeasonStatLine, WeeklyProjection
 from ffdo.engine import power_ranking, ros_value, waiver_value
 from ffdo.ingest import players as players_mod
 from ffdo.ingest import projections as proj_mod
@@ -193,8 +193,9 @@ class _DynastyClient(_FakeClient):
 
 
 def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None, weekly=None,
-                  espn_league=_ESPN_TRADE_LEAGUE_RAW, broken=None, resp=None):
-    """A dynasty league on `provider`. Returns its base URL and the list
+                  espn_league=_ESPN_TRADE_LEAGUE_RAW, broken=None, resp=None,
+                  fmt="dynasty"):
+    """A dynasty league on `provider`, or one of format `fmt`. Returns its base URL and the list
     that collects every Sleeper URL requested."""
     store = LeagueStore(tmp_path / "ffdo.db")
     monkeypatch.setattr(app_mod, "_STORE", store)
@@ -203,9 +204,9 @@ def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None, weekly=None,
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient",
                         lambda *a, **k: _DynastyClient(calls, failing, weekly, broken, resp))
     if provider == "sleeper":
-        store.upsert(_tracked(fmt="dynasty"))
+        store.upsert(_tracked(fmt=fmt))
         return "/api/leagues/sleeper:L1:2026", calls
-    store.upsert(_espn_trade_tracked(fmt="dynasty"))
+    store.upsert(_espn_trade_tracked(fmt=fmt))
     store.put_credential(ProviderCredential("espn", "{SWID}", "s2value", "{SWID}", "t"))
     FakeEspn, _espn_calls = _recording_espn_client({
         "seasons/2026/players": _ESPN_TRADE_PLAYER_POOL_RAW,
@@ -628,3 +629,98 @@ def test_malformed_weekly_projections_502_when_espn_has_none_either(
         monkeypatch, tmp_path, provider, broken={"/projections/nfl/2026/10": answer})
 
     assert TestClient(create_app()).get(f"{base}/{screen}").status_code == 502
+
+
+def _spy_on_projections(monkeypatch):
+    """Collects the `weekly` and `adp` of every valuation."""
+    captured = []
+    real_roster_value = ros_value.roster_value
+
+    def _spy(*args, **kwargs):
+        captured.append((kwargs["weekly"], kwargs["adp"]))
+        return real_roster_value(*args, **kwargs)
+
+    monkeypatch.setattr(ros_value, "roster_value", _spy)
+    return captured
+
+
+def _projected_weeks(calls):
+    return sorted(int(c.split("/2026/")[1].split("?")[0])
+                  for c in calls if "/projections/nfl/2026/" in c)
+
+
+# The week the league is in: the fake Sleeper's is 10, the ESPN league's 3.
+_COMING_WEEK = {"sleeper": 10, "espn": 3}
+
+
+@_EVERY_SCREEN
+def test_every_redraft_screen_uses_each_weeks_projections_and_adp(
+        monkeypatch, tmp_path, provider, method, screen):
+    resp = {**_base_resp(), "/projections/": [
+        {**row, "stats": {**row["stats"], "adp_half_ppr": 12.0}} for row in _PROJ]}
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, provider, fmt="redraft", resp=resp)
+    captured = _spy_on_projections(monkeypatch)
+
+    res = TestClient(create_app()).request(
+        method, f"{base}/{screen}", json=_EVALUATE if method == "POST" else None)
+
+    assert res.status_code == 200
+    [(weekly, adp)] = captured
+    assert len(weekly) == _COMING_WEEK[provider]
+    assert all("p_rb" in week for week in weekly)
+    assert adp["p_rb"] == 12.0
+    # Nothing past the coming week. (The ESPN home page also shows a lineup
+    # for the week Sleeper says it is.)
+    assert set(range(1, _COMING_WEEK[provider] + 1)) <= set(_projected_weeks(calls)) <= {
+        *range(1, _COMING_WEEK[provider] + 1), 10}
+
+
+def test_dynasty_values_fetch_no_weekly_projections(monkeypatch, tmp_path):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper")
+    captured = _spy_on_projections(monkeypatch)
+
+    assert TestClient(create_app()).get(f"{base}/season").status_code == 200
+
+    assert captured == [(None, None)]
+    assert _projected_weeks(calls) == []
+
+
+@pytest.mark.parametrize("failing, missing", [
+    ("/projections/nfl/2026/4?", [4]),
+    ("/projections/nfl/2026/", list(range(1, 11))),
+])
+def test_weekly_projections_outage_still_loads_the_page(
+        monkeypatch, tmp_path, caplog, failing, missing):
+    base, calls = _seed_dynasty(
+        monkeypatch, tmp_path, "sleeper", fmt="redraft", failing=failing)
+    captured = _spy_on_projections(monkeypatch)
+    client = TestClient(create_app())
+
+    with caplog.at_level(logging.WARNING, logger="ffdo.api"):
+        responses = [client.get(f"{base}/waivers") for _ in range(2)]
+
+    assert [r.status_code for r in responses] == [200, 200]
+    [(weekly, _adp), _second] = captured
+    assert [week for week, known in enumerate(weekly, start=1) if known is None] == missing
+    assert "weekly projections fetch failed" in caplog.text
+    # The failure is remembered: the second page load doesn't wait for it.
+    assert _projected_weeks(calls) == list(range(1, 11))
+
+
+def test_a_finished_week_is_fetched_once_both_sources_have_answered(monkeypatch, tmp_path):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", fmt="redraft")
+    # ESPN has week 2 only; Sleeper has them all.
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", lambda season, week: [week])
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.parse", lambda raw, season, week, **_: {
+        "p_rb": WeeklyProjection("p_rb", season, week, {"rush_yd": 60.0})} if raw == [2] else {})
+    clock = [1000.0]
+    monkeypatch.setattr(app_mod.time, "monotonic", lambda: clock[0])
+    client = TestClient(create_app())
+
+    assert client.get(f"{base}/season").status_code == 200
+    assert _projected_weeks(calls) == list(range(1, 11))
+
+    calls.clear()
+    clock[0] += 3600
+    assert client.get(f"{base}/season").status_code == 200
+    assert _projected_weeks(calls) == [1, *range(3, 11)]

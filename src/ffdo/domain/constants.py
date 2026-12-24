@@ -31,6 +31,78 @@ INJURY_OUT_STATUSES: Final[frozenset[str]] = frozenset({"IR", "PUP", "Out", "Sus
 
 OFFENSE_POSITIONS: Final[frozenset[str]] = frozenset({"QB", "RB", "WR", "TE"})
 
+# What players drafted at the nth spot of their position went on to produce in
+# a season, stat by stat: `a - b * ln(n + 1.5)`, stored as (a, b). Missed games
+# count as zeros, so it runs below the projections. engine/ros_value.py scores
+# it with a league's settings to turn ADP into points.
+# Fit by scripts/fit_adp_curve.py from data/snapshots/2026-08-22-draft-day,
+# seasons 2022 to 2025, half-PPR ADP.
+ADP_STAT_CURVE: Final[dict[str, dict[str, tuple[float, float]]]] = {
+    "QB": {  # 89 players
+        "pass_yd": (4140.522, 403.709),
+        "pass_td": (30.441, 3.952),
+        "pass_2pt": (0.623, -0.166),
+        "pass_int": (10.809, 0.847),
+        "rush_yd": (708.526, 175.971),
+        "rush_td": (9.651, 2.745),
+        "rush_2pt": (0.349, 0.061),
+        "rec_yd": (0.318, -0.003),
+        "rec_td": (0.080, 0.019),
+        "rec": (0.369, 0.092),
+        "fum_lost": (3.440, 0.364),
+        "rush_fd": (45.333, 11.008),
+        "rec_fd": (0.019, -0.001),
+        "fum": (6.616, 0.036),
+    },
+    "RB": {  # 234 players
+        "pass_yd": (2.224, 0.567),
+        "pass_td": (0.165, 0.039),
+        "pass_int": (0.015, 0.003),
+        "rush_yd": (1620.356, 293.772),
+        "rush_td": (12.762, 2.427),
+        "rush_2pt": (0.476, 0.097),
+        "rec_yd": (590.887, 114.965),
+        "rec_td": (3.744, 0.800),
+        "rec_2pt": (0.063, 0.004),
+        "rec": (72.368, 13.191),
+        "fum_lost": (2.313, 0.448),
+        "rush_fd": (65.329, 11.000),
+        "rec_fd": (22.963, 4.459),
+        "fum": (3.622, 0.645),
+    },
+    "TE": {  # 86 players
+        "pass_yd": (-4.341, -2.324),
+        "pass_td": (-0.044, -0.024),
+        "pass_int": (-0.031, -0.018),
+        "rush_yd": (-24.635, -14.534),
+        "rush_td": (-0.270, -0.181),
+        "rec_yd": (1128.825, 226.907),
+        "rec_td": (8.082, 1.661),
+        "rec_2pt": (0.298, 0.032),
+        "rec": (98.451, 17.851),
+        "fum_lost": (0.369, 0.023),
+        "rush_fd": (-0.542, -0.509),
+        "rec_fd": (51.020, 10.639),
+        "fum": (0.523, -0.034),
+        "bonus_rec_te": (98.451, 17.851),
+    },
+    "WR": {  # 284 players
+        "pass_yd": (2.325, 0.401),
+        "pass_td": (0.030, 0.003),
+        "pass_int": (-0.008, -0.007),
+        "rush_yd": (28.960, 3.770),
+        "rush_td": (0.364, 0.059),
+        "rec_yd": (1758.800, 298.867),
+        "rec_td": (10.877, 1.858),
+        "rec_2pt": (0.253, 0.007),
+        "rec": (131.136, 21.522),
+        "fum_lost": (0.817, 0.126),
+        "rush_fd": (1.392, 0.200),
+        "rec_fd": (72.341, 12.161),
+        "fum": (1.074, 0.114),
+    },
+}
+
 # Empirically fit from real historical Sleeper stats via
 # scripts/fit_age_curve.py -- mean change in points-per-game (under
 # STANDARD_HALF_PPR scoring) from age N to age N+1, delta-method
