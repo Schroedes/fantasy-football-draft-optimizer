@@ -962,7 +962,24 @@ def create_app() -> FastAPI:
 
     @app.get("/api/leagues/{league_key}")
     def get_league(league_key: str) -> dict:
-        return _league_public_dict(_load_league(league_key))
+        lg = _load_league(league_key)
+        if lg.provider == "sleeper" and not lg.raw_settings:
+            # Carried over from the old session.json, which had no settings.
+            # Some screens depend on them, so fill them in once.
+            def _fill_in() -> TrackedLeague:
+                sleeper = client_mod.SleeperClient()
+                try:
+                    _STORE.upsert(connect_mod.refresh(sleeper, lg))
+                except connect_mod.ConnectError as exc:
+                    raise RuntimeError(str(exc)) from exc
+                finally:
+                    sleeper.close()
+                return _load_league(league_key)
+
+            lg = _load_or_last_copy(
+                ("league settings", league_key), _fill_in, lambda: lg,
+                f"couldn't fill in the settings of {league_key}")
+        return _league_public_dict(lg)
 
     @app.delete("/api/leagues/{league_key}", status_code=204)
     def untrack_league(league_key: str) -> None:
@@ -1000,7 +1017,7 @@ def create_app() -> FastAPI:
         lg = _load_league(league_key)
         if lg.provider in ("sleeper", "sleeper-mock"):
             cred = _STORE.get_credential("sleeper")
-            if cred is None:
+            if cred is None and lg.provider == "sleeper-mock":
                 raise HTTPException(
                     status_code=400,
                     detail="Connect Sleeper before refreshing a league")
@@ -1010,8 +1027,7 @@ def create_app() -> FastAPI:
                     fresh = connect_mod.track_mock(
                         sleeper, lg.provider_league_id, cred.user_identifier)
                 else:
-                    fresh = connect_mod.track(
-                        sleeper, lg.provider_league_id, cred.user_identifier)
+                    fresh = connect_mod.refresh(sleeper, lg)
             except connect_mod.ConnectError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except (httpx.HTTPError, RuntimeError) as exc:

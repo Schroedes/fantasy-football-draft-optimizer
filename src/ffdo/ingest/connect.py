@@ -32,6 +32,55 @@ def track(
     *,
     now: Callable[[], datetime] | None = None,
 ) -> TrackedLeague:
+    def _your_team() -> tuple[str, int | None]:
+        try:
+            user_raw = sleeper.get_json(f"{V1}/user/{username}")
+        except httpx.HTTPStatusError as exc:
+            raise ConnectError("Username not found") from exc
+        # Sleeper answers an unknown username with `200 null`, not a 404 -- so the
+        # except arm above never fires and `user_mod.parse(None)` would raise a
+        # bare TypeError, surfacing as a 500 instead of the same clean, user-facing
+        # "Username not found" a real 404 already produces.
+        if not user_raw:
+            raise ConnectError("Username not found")
+        user_id, _display_name = user_mod.parse(user_raw)
+
+        rosters_raw = sleeper.get_json(f"{V1}/league/{league_id}/rosters")
+        roster_id = league_mod.find_roster_id(rosters_raw, user_id)
+        if roster_id is None:
+            raise ConnectError("This user is not a member of that league")
+        return user_id, roster_id
+
+    return _resolve(sleeper, league_id, _your_team, now)
+
+
+def refresh(
+    sleeper: SleeperClient,
+    lg: TrackedLeague,
+    *,
+    now: Callable[[], datetime] | None = None,
+) -> TrackedLeague:
+    """Reads a tracked league again. Which team is yours comes from the saved
+    league, not from the username typed last: that can be another account."""
+    def _your_team() -> tuple[str, int | None]:
+        rosters_raw = sleeper.get_json(f"{V1}/league/{lg.provider_league_id}/rosters")
+        roster_id = league_mod.find_roster_id(rosters_raw, lg.user_id)
+        if roster_id is None:
+            roster_id = lg.roster_id
+            if roster_id is not None and all(
+                    r.get("roster_id") != roster_id for r in rosters_raw):
+                raise ConnectError("Your team is no longer in that league")
+        return lg.user_id, roster_id
+
+    return _resolve(sleeper, lg.provider_league_id, _your_team, now)
+
+
+def _resolve(
+    sleeper: SleeperClient,
+    league_id: str,
+    your_team: Callable[[], tuple[str, int | None]],
+    now: Callable[[], datetime] | None,
+) -> TrackedLeague:
     now = now or (lambda: datetime.now(timezone.utc))
 
     try:
@@ -54,22 +103,7 @@ def track(
     # never spuriously None for a league this app already supports.
     budget = league.budget if league.budget is not None else state.budget
 
-    try:
-        user_raw = sleeper.get_json(f"{V1}/user/{username}")
-    except httpx.HTTPStatusError as exc:
-        raise ConnectError("Username not found") from exc
-    # Sleeper answers an unknown username with `200 null`, not a 404 -- so the
-    # except arm above never fires and `user_mod.parse(None)` would raise a
-    # bare TypeError, surfacing as a 500 instead of the same clean, user-facing
-    # "Username not found" a real 404 already produces.
-    if not user_raw:
-        raise ConnectError("Username not found")
-    user_id, _display_name = user_mod.parse(user_raw)
-
-    rosters_raw = sleeper.get_json(f"{V1}/league/{league_id}/rosters")
-    roster_id = league_mod.find_roster_id(rosters_raw, user_id)
-    if roster_id is None:
-        raise ConnectError("This user is not a member of that league")
+    user_id, roster_id = your_team()
 
     stamp = now().isoformat()
     return TrackedLeague(
