@@ -62,7 +62,9 @@ So:
 - The tab says when the player it lists is questionable himself.
 - A roster with nobody on it gets no adds. In season that is a Chopped team that was cut.
 
-**When a player is ruled out**, the feed drops his projection at once but can be slow to raise his teammates'. Charbonnet was ruled out on 2026-12-24, and Emanuel Wilson's projection only went from 7.0 to 7.4, so the tab offered him as the drop again. Now, until the teammates have risen by half of what they usually gain, the usual gain is used: last week's projection plus the share above. It applies to the first week a player misses, and only on the Waivers tab and its count on the home screen. The Lineup tab still uses the feed as it is.
+**When a player is ruled out**, the feed drops his projection at once but can be slow to raise his teammates'. Charbonnet was ruled out on 2026-12-24, and Emanuel Wilson's projection only went from 7.0 to 7.4, so the tab offered him as the drop again. Now, until the teammates have risen by half of what they usually gain, the usual gain is used: last week's projection plus the share above. It applies to the first week a player misses.
+
+Since 0.1.20 the Lineup tab, the home screen's lineup and the late-scratch alert (on screen and on the phone) use the same raised projections, in dynasty leagues too, so they all name the same replacement. A player hurt during his game and ruled out for the next one raises nobody. The projected matchup score and the Chopped tab still use the feed as it is.
 
 ## Approaches considered
 

@@ -8,6 +8,12 @@ from ffdo.engine import weekly_lineup
 # each test file owning its own fixtures.)
 
 
+def _value(player_ids, league, *, weekly_points, profiles, bye_teams):
+    points = weekly_lineup.playable_points(
+        player_ids, league, weekly_points=weekly_points, profiles=profiles, bye_teams=bye_teams)
+    return weekly_lineup.weekly_value(player_ids, league, points=points, profiles=profiles)
+
+
 def _profile(pid, position, team="AAA", injury_status=None, active=True):
     return PlayerProfile(
         player_id=pid, first_name=pid, last_name="X", position=position,
@@ -36,7 +42,7 @@ def test_weekly_value_excludes_a_bye_team_player_entirely():
     weekly_points = {"p1": _proj("p1", 10, rush_yd=100.0, rush_td=1.0)}
     league = _League(starting_slots=("RB",))
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p1"], league, weekly_points=weekly_points, profiles=profiles,
         bye_teams=frozenset({"BYE"}))
     assert "p1" not in valued
@@ -47,7 +53,7 @@ def test_weekly_value_excludes_a_hard_out_player_entirely():
     weekly_points = {"p1": _proj("p1", 10, rush_yd=100.0, rush_td=1.0)}
     league = _League(starting_slots=("RB",))
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p1"], league, weekly_points=weekly_points, profiles=profiles,
         bye_teams=frozenset())
     assert "p1" not in valued
@@ -58,7 +64,7 @@ def test_weekly_value_includes_a_merely_questionable_player():
     weekly_points = {"p1": _proj("p1", 10, rush_yd=100.0, rush_td=1.0)}
     league = _League(starting_slots=("RB",))
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p1"], league, weekly_points=weekly_points, profiles=profiles,
         bye_teams=frozenset())
     assert "p1" in valued
@@ -70,7 +76,7 @@ def test_optimal_slots_assigns_dedicated_slots_by_rank():
                      "p_lo": _proj("p_lo", 10, rush_yd=20.0)}
     league = _League(starting_slots=("RB",))
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p_hi", "p_lo"], league, weekly_points=weekly_points,
         profiles=profiles, bye_teams=frozenset())
     slots = weekly_lineup.optimal_slots(valued, league)
@@ -88,7 +94,7 @@ def test_optimal_slots_flex_takes_the_best_remaining_eligible_player():
     }
     league = _League(starting_slots=("RB", "FLEX"))
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p_rb1", "p_rb2", "p_rb3", "p_wr1"], league, weekly_points=weekly_points,
         profiles=profiles, bye_teams=frozenset())
     slots = weekly_lineup.optimal_slots(valued, league)
@@ -108,7 +114,7 @@ def test_optimal_slots_processes_dedicated_slots_before_flex_regardless_of_roste
                      "p_rb2": _proj("p_rb2", 10, rush_yd=60.0)}
     league = _League(starting_slots=("FLEX", "RB"))   # FLEX listed FIRST
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p_rb1", "p_rb2"], league, weekly_points=weekly_points,
         profiles=profiles, bye_teams=frozenset())
     slots = weekly_lineup.optimal_slots(valued, league)
@@ -126,7 +132,7 @@ def test_optimal_slots_none_when_fewer_eligible_players_than_slots():
     weekly_points = {"p1": _proj("p1", 10, rush_yd=100.0)}
     league = _League(starting_slots=("RB", "RB"))
 
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p1"], league, weekly_points=weekly_points, profiles=profiles,
         bye_teams=frozenset())
     slots = weekly_lineup.optimal_slots(valued, league)
@@ -135,7 +141,7 @@ def test_optimal_slots_none_when_fewer_eligible_players_than_slots():
 
 
 def _valued_from(profiles, weekly_points, league, bye_teams=frozenset()):
-    return weekly_lineup.weekly_value(
+    return _value(
         list(profiles), league, weekly_points=weekly_points, profiles=profiles,
         bye_teams=bye_teams)
 
@@ -527,7 +533,7 @@ def _changes(slots, points, current, started=(), out=()):
                 for pid in points}
     weekly_points = {pid: _proj(pid, 10, rec_yd=p * 10) for pid, p in points.items()}
     league = _League(starting_slots=slots)
-    valued = weekly_lineup.weekly_value(points, league, weekly_points=weekly_points,
+    valued = _value(points, league, weekly_points=weekly_points,
                                         profiles=profiles, bye_teams=frozenset())
     rows = weekly_lineup.best_changes(current, valued, frozenset(started), profiles, league)
     assert [r.slot_index for r in rows] == list(range(len(slots)))
@@ -536,7 +542,7 @@ def _changes(slots, points, current, started=(), out=()):
 
 def test_weekly_value_excludes_a_player_away_from_his_team():
     profiles = {"p1": _profile("p1", "WR", injury_status="NA")}
-    valued = weekly_lineup.weekly_value(
+    valued = _value(
         ["p1"], _League(starting_slots=("WR",)),
         weekly_points={"p1": _proj("p1", 10, rec_yd=100.0)}, profiles=profiles,
         bye_teams=frozenset())

@@ -581,6 +581,36 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
+    def _this_weeks_points(
+        lg: TrackedLeague, nfl, weekly_proj: dict, *, espn_id_index: dict, profiles: dict,
+        bye_teams: frozenset[str], locked_teams: frozenset[str],
+    ) -> tuple[dict[str, float], dict[str, str]]:
+        """(this week's projected points for everyone who can play, whose were
+        raised because of whom) -- see `injury_upside.after_ruled_out`.
+        `profiles` must carry current injuries. Every screen that picks your
+        lineup uses this, so that they agree."""
+        points = weekly_lineup_mod.playable_points(
+            weekly_proj, lg, weekly_points=weekly_proj, profiles=profiles, bye_teams=bye_teams)
+        if nfl.season_type != "regular" or nfl.complete or nfl.week < 2:
+            return points, {}
+        last_week = _projections_through(
+            nfl.season, nfl.week, first=nfl.week - 1,
+            espn_id_index=espn_id_index, profiles=profiles)[0] or {}
+
+        def _score(line: models_mod.WeeklyProjection) -> float:
+            return scoring.score_stats(line.stats, lg.scoring_settings)
+
+        def _hurt_in_the_game(pid: str) -> bool:
+            # Ruled out after he played, for next week. His projection stays.
+            return (profiles[pid].team in locked_teams and pid in weekly_proj
+                    and _score(weekly_proj[pid]) > 0)
+
+        return injury_upside_mod.after_ruled_out(
+            points,
+            {pid: _score(line) for pid, line in last_week.items()
+             if pid in profiles and not _hurt_in_the_game(pid)},
+            profiles)
+
     def _schedule_cache_for(season: int, week: int) -> _TTLCache:
         return schedule_caches.setdefault((season, week), _TTLCache(ttl_seconds=60))
 
@@ -1957,9 +1987,10 @@ def create_app() -> FastAPI:
         locked_now = schedule_mod.week_locked(games)
 
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = weekly_lineup_mod.weekly_value(
-            all_pids, lg, weekly_points=weekly_proj, profiles=profiles,
-            bye_teams=bye_teams)
+        points, raised = _this_weeks_points(
+            lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
+            bye_teams=bye_teams, locked_teams=locked_teams)
+        valued = weekly_lineup_mod.weekly_value(all_pids, lg, points=points, profiles=profiles)
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         your_valued = ({pid: valued[pid] for pid in you_roster.player_ids if pid in valued}
                       if you_roster is not None else {})
@@ -1978,6 +2009,7 @@ def create_app() -> FastAPI:
                 "name": prof.full_name if prof else pid,
                 "team": prof.team if prof else None,
                 "value": round(vp.vor, 1) if vp is not None else 0.0,
+                "raised_by": profiles[raised[pid]].full_name if pid in raised else None,
             }
 
         return {
@@ -2082,9 +2114,10 @@ def create_app() -> FastAPI:
         locked_now = schedule_mod.week_locked(games)
 
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = weekly_lineup_mod.weekly_value(
-            all_pids, lg, weekly_points=weekly_proj, profiles=profiles,
-            bye_teams=bye_teams)
+        points, raised = _this_weeks_points(
+            lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
+            bye_teams=bye_teams, locked_teams=locked_teams)
+        valued = weekly_lineup_mod.weekly_value(all_pids, lg, points=points, profiles=profiles)
         # `valued` spans the WHOLE league (needed for `weekly_value`'s
         # VOR/replacement-level baseline, same as power_ranking.py's
         # league-wide pool) -- but the lineup solve itself must only pick
@@ -2109,6 +2142,7 @@ def create_app() -> FastAPI:
                 "name": prof.full_name if prof else pid,
                 "team": prof.team if prof else None,
                 "value": round(vp.vor, 1) if vp is not None else 0.0,
+                "raised_by": profiles[raised[pid]].full_name if pid in raised else None,
             }
 
         return {
@@ -2676,8 +2710,11 @@ def create_app() -> FastAPI:
 
         current_starters = espn_rosters_mod.slot_aligned_starters(
             mroster_raw, cw, lg.roster_id, lg.starting_slots)
+        points, _raised = _this_weeks_points(
+            lg, nfl_now, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
+            bye_teams=bye_teams, locked_teams=locked_teams)
         weekly_valued = weekly_lineup_mod.weekly_value(
-            all_pids, lg, weekly_points=weekly_proj, profiles=profiles, bye_teams=bye_teams)
+            all_pids, lg, points=points, profiles=profiles)
         your_weekly_valued = {pid: weekly_valued[pid] for pid in you.player_ids if pid in weekly_valued}
         diff_rows = weekly_lineup_mod.best_changes(
             current_starters, your_weekly_valued, locked_teams, profiles, lg)
@@ -2820,8 +2857,11 @@ def create_app() -> FastAPI:
         locked_teams = schedule_mod.locked_teams(games)
 
         all_pids = {pid for r in rosters for pid in r.player_ids}
+        points, _raised = _this_weeks_points(
+            lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
+            bye_teams=bye_teams, locked_teams=locked_teams)
         weekly_valued = weekly_lineup_mod.weekly_value(
-            all_pids, lg, weekly_points=weekly_proj, profiles=profiles, bye_teams=bye_teams)
+            all_pids, lg, points=points, profiles=profiles)
         your_weekly_valued = {pid: weekly_valued[pid] for pid in you.player_ids if pid in weekly_valued}
         diff_rows = weekly_lineup_mod.best_changes(
             current_starters, your_weekly_valued, locked_teams, profiles, lg)
@@ -3106,8 +3146,8 @@ def create_app() -> FastAPI:
             if nfl.season_type != "regular" or nfl.complete:
                 return injury_upside_mod.WeekUpside()
             _profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
-            *earlier, weekly_proj = _projections_through(
-                nfl.season, nfl.week, first=max(1, nfl.week - 1),
+            [weekly_proj] = _projections_through(
+                nfl.season, nfl.week, first=nfl.week,
                 espn_id_index=espn_id_index, profiles=profiles)
             # Without the schedule nobody knows whose game has started, and a
             # pickup who has already played is worse than no advice.
@@ -3124,17 +3164,13 @@ def create_app() -> FastAPI:
 
         reports = _practice_reports(nfl, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
-        weekly = weekly_lineup_mod.weekly_value(
-            weekly_proj, lg, weekly_points=weekly_proj, profiles=profiles,
-            bye_teams=schedule_mod.bye_teams(games, all_teams))
-        points, raised = injury_upside_mod.after_ruled_out(
-            {pid: vp.projected_points for pid, vp in weekly.items()},
-            {pid: scoring.score_stats(line.stats, lg.scoring_settings)
-             for pid, line in ((earlier[0] if earlier else None) or {}).items()},
-            profiles)
+        locked_teams = schedule_mod.locked_teams(games)
+        points, raised = _this_weeks_points(
+            lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
+            bye_teams=schedule_mod.bye_teams(games, all_teams), locked_teams=locked_teams)
         upside = injury_upside_mod.week_upside(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you),
-            points, valued, profiles, starters, schedule_mod.locked_teams(games), lg,
+            points, valued, profiles, starters, locked_teams, lg,
             reports=reports)
         return replace(upside, raised=raised)
 
