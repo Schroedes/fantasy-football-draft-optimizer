@@ -48,7 +48,11 @@ The **Waivers** tab (FAAB leagues only) recommends free-agent adds, which
 bench player to drop for each, and how much to bid -- respecting roster
 construction (it won't suggest stockpiling QBs or TEs beyond what you can
 usefully start), with bid amounts fit from your own leagues' real
-historical waiver-claim outcomes.
+historical waiver-claim outcomes. Outside dynasty it also looks at this
+week's lineup: free agents who beat one of your starters, and players who pay
+off if somebody questionable sits, with how likely that is and what they add.
+The ones already on your bench are marked to keep, and are never suggested as
+the player to drop.
 
 The **Chopped** tab (Sleeper Chopped leagues only) shows each surviving
 team's chance of having the week's lowest score and being cut, updated as

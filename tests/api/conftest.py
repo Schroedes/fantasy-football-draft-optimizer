@@ -55,6 +55,14 @@ def _no_live_schedule_fetch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_live_practice_reports(monkeypatch):
+    """Same for nflverse's injury reports."""
+    def _down(season):
+        raise httpx.ConnectError("network is off in tests")
+    monkeypatch.setattr("ffdo.ingest.practice_reports.fetch", _down)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_espn_projections(monkeypatch):
     """Same for ESPN's public weekly projections: "down" by default, which
     leaves Sleeper's numbers as they are."""

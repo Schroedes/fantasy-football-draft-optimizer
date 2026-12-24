@@ -380,6 +380,8 @@
    discrete slot/current/arrow/delta columns. */
 .lineup-row.waiver-row { display: block; }
 .lineup-row.waiver-row > div + div { margin-top: 4px; }
+.waiver-heading { margin: 0 0 8px; font-size: 14px; }
+.lineup-list + .waiver-heading { margin-top: 18px; }
 
 /* ---- scorecard tab ---- */
 .scorecard-grid {
