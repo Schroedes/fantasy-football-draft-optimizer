@@ -687,3 +687,89 @@ def test_lineup_warns_when_espn_answers_with_nothing_usable(monkeypatch, tmp_pat
 
     assert res.status_code == 200
     assert "ESPN had no usable projections for week 10" in caplog.text
+
+
+# -- late scratches --
+
+_P_WR2 = {"first_name": "W", "last_name": "R2", "position": "WR", "team": "AAA",
+          "age": 23, "years_exp": 1, "active": True}
+_WR2_PROJ = {"player_id": "p_wr2", "stats": {"rec": 5.0, "rec_yd": 60.0}}
+_ROSTERS_WITH_WR2 = [{**_ROSTERS[0], "players": ["p_qb", "p_rb", "p_wr", "p_wr2"]}]
+# p_wr is healthy in the day-old player list but ruled out in the weekly feed,
+# which has dropped his projection.
+_WR_RULED_OUT = [row for row in _WEEKLY_PROJ if row["player_id"] != "p_wr"] + [
+    _WR2_PROJ, {"player_id": "p_wr", "stats": {}, "player": {"injury_status": "Out"}}]
+
+
+def _scratch_extra(**over):
+    return {f"{V1}/league/L1/rosters": _ROSTERS_WITH_WR2,
+            f"{V1}/players/nfl": {**_PLAYERS, "p_wr2": _P_WR2},
+            f"{PROJECTIONS}/2026/10": _WR_RULED_OUT, **over}
+
+
+def _lineup_scratches():
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+    assert res.status_code == 200
+    return res.json()["scratches"]
+
+
+def test_lineup_warns_about_a_scratched_starter_and_names_his_replacement(monkeypatch, tmp_path):
+    _seed(monkeypatch, tmp_path, _tracked(
+        roster_positions=("QB", "RB", "WR", "BN", "BN")), extra=_scratch_extra())
+    assert _lineup_scratches() == [{
+        "player_id": "p_wr", "name": "W R", "team": "CCC", "slot_label": "WR",
+        "status": "Out", "moves": [],
+        "replacement": {"player_id": "p_wr2", "name": "W R2", "team": "AAA", "points": 11.0},
+    }]
+
+
+def test_lineup_has_no_scratches_when_every_starter_can_play(monkeypatch, tmp_path):
+    _seed(monkeypatch, tmp_path, _tracked())
+    assert _lineup_scratches() == []
+
+
+def test_lineup_clears_a_scratch_the_player_list_still_has(monkeypatch, tmp_path):
+    """The other way round: the day-old list says "Out", the feed says he plays."""
+    players = {**_PLAYERS, "p_wr2": _P_WR2,
+               "p_wr": {**_PLAYERS["p_wr"], "injury_status": "Out"}}
+    feed = _WEEKLY_PROJ + [_WR2_PROJ, {
+        "player_id": "p_wr", "stats": {"rec": 7.0, "rec_yd": 95.0},
+        "player": {"injury_status": None}}]
+    _seed(monkeypatch, tmp_path, _tracked(), extra=_scratch_extra(**{
+        f"{V1}/players/nfl": players, f"{PROJECTIONS}/2026/10": feed}))
+    assert _lineup_scratches() == []
+
+
+def test_lineup_uses_the_player_lists_status_when_the_fresh_one_fails(monkeypatch, tmp_path):
+    players = {**_PLAYERS, "p_wr2": _P_WR2,
+               "p_wr": {**_PLAYERS["p_wr"], "injury_status": "Out"}}
+    _seed(monkeypatch, tmp_path, _tracked(),
+          extra=_scratch_extra(**{f"{V1}/players/nfl": players}))
+
+    def _down(*args):
+        raise httpx.ConnectError("down")
+    monkeypatch.setattr("ffdo.ingest.sleeper.weekly_projections.fetch_injuries", _down)
+    assert [s["player_id"] for s in _lineup_scratches()] == ["p_wr"]
+
+
+def test_lineup_has_no_scratches_outside_the_regular_season(monkeypatch, tmp_path):
+    _seed(monkeypatch, tmp_path, _tracked(), extra=_scratch_extra(**{
+        f"{V1}/state/nfl": {**_STATE, "season_type": "post"}}))
+    assert _lineup_scratches() == []
+
+
+def test_lineup_espn_warns_about_a_scratched_starter(monkeypatch, tmp_path):
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(
+        league_key="espn:E1:2026", provider="espn", provider_league_id="E1", roster_id=1))
+    store.put_credential(ProviderCredential("espn", "{SWID}", "s2value", "{SWID}", "t"))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    monkeypatch.setattr(app_mod, "_LINEUP_LEDGER", LineupLedger(tmp_path / "ffdo.db"))
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _recording_client(_scratch_extra()))
+    FakeEspn, _calls = _recording_espn_client({
+        "seasons/2026/players": _ESPN_LINEUP_PLAYER_POOL_RAW,
+        "leagues/E1": _ESPN_LINEUP_LEAGUE_RAW,
+    })
+    monkeypatch.setattr("ffdo.ingest.espn.client.EspnClient", FakeEspn)
+    body = TestClient(create_app()).get("/api/leagues/espn:E1:2026/lineup").json()
+    assert [(s["player_id"], s["replacement"]) for s in body["scratches"]] == [("p_wr", None)]

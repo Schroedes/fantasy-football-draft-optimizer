@@ -306,6 +306,16 @@ class SlotDiff:
 
 
 @dataclass(frozen=True, slots=True)
+class Scratch:
+    """A starter who is ruled out before his game."""
+    player_id: str
+    slot_label: str
+    status: str                       # his injury status, such as "Out"
+    replacement_id: str | None        # None when nobody on the bench can fill in
+    moves: tuple[tuple[str, int], ...] = ()   # as in SlotDiff
+
+
+@dataclass(frozen=True, slots=True)
 class TradeEvaluation:
     side_a_value: float
     side_b_value: float

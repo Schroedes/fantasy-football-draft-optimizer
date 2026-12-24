@@ -517,3 +517,81 @@ def test_diff_move_into_an_empty_slot_benches_nobody():
 def test_suggested_lineup_makes_the_moves_too():
     assert weekly_lineup.suggested_lineup(_diff_rows(*_MOVE_CASE)) == {
         0: "qb_a", 1: "wr_a", 2: "qb_b"}
+
+
+def _changes(slots, points, current, started=(), out=()):
+    """`best_changes` rows and the `scratches` in them. Ids work as in
+    `_diff_rows`; `started` players' games have begun and `out` ones can't play."""
+    profiles = {pid: _profile(pid, pid.split("_")[0].upper(), team=pid,
+                              injury_status="Out" if pid in out else None)
+                for pid in points}
+    weekly_points = {pid: _proj(pid, 10, rec_yd=p * 10) for pid, p in points.items()}
+    league = _League(starting_slots=slots)
+    valued = weekly_lineup.weekly_value(points, league, weekly_points=weekly_points,
+                                        profiles=profiles, bye_teams=frozenset())
+    rows = weekly_lineup.best_changes(current, valued, frozenset(started), profiles, league)
+    assert [r.slot_index for r in rows] == list(range(len(slots)))
+    return rows, weekly_lineup.scratches(rows, current, frozenset(started), profiles)
+
+
+def test_weekly_value_excludes_a_player_away_from_his_team():
+    profiles = {"p1": _profile("p1", "WR", injury_status="NA")}
+    valued = weekly_lineup.weekly_value(
+        ["p1"], _League(starting_slots=("WR",)),
+        weekly_points={"p1": _proj("p1", 10, rec_yd=100.0)}, profiles=profiles,
+        bye_teams=frozenset())
+    assert valued == {}
+
+
+def test_scratch_names_the_best_replacement():
+    points = {"rb_a": 15.0, "rb_b": 6.0, "rb_c": 9.0}
+    _, found = _changes(("RB",), points, ("rb_a",), out=["rb_a"])
+    assert [(s.player_id, s.slot_label, s.replacement_id, s.moves) for s in found] == [
+        ("rb_a", "RB", "rb_c", ())]
+
+
+def test_scratch_passes_over_a_bench_player_who_has_already_played():
+    points = {"rb_a": 15.0, "rb_b": 6.0, "rb_c": 9.0}
+    rows, found = _changes(("RB",), points, ("rb_a",), started=["rb_c"], out=["rb_a"])
+    assert [s.replacement_id for s in found] == ["rb_b"]
+    assert [(r.status, r.optimal_player_id) for r in rows] == [("suggested_swap", "rb_b")]
+
+
+def test_scratch_finds_a_replacement_when_a_better_one_is_shut_out_by_a_started_starter():
+    """wr_a would be the better FLEX, but rb_b's game has started and he is in it."""
+    points = {"rb_a": 15.0, "rb_b": 3.0, "rb_c": 2.0, "wr_a": 9.0}
+    _, found = _changes(("RB", "FLEX"), points, ("rb_a", "rb_b"),
+                        started=["rb_b"], out=["rb_a"])
+    assert [s.replacement_id for s in found] == ["rb_c"]
+
+
+def test_scratch_lists_the_starter_who_must_change_slots():
+    points = {"rb_a": 15.0, "wr_a": 12.0, "wr_b": 8.0, "rb_b": 10.0}
+    _, found = _changes(("RB", "WR", "FLEX"), points, ("rb_a", "wr_a", "rb_b"), out=["rb_a"])
+    assert [(s.replacement_id, s.moves) for s in found] == [("wr_b", (("rb_b", 0),))]
+
+
+def test_scratch_without_anyone_to_replace_him_still_counts():
+    points = {"qb_a": 20.0, "rb_a": 9.0}
+    _, found = _changes(("QB",), points, ("qb_a",), out=["qb_a"])
+    assert [(s.player_id, s.replacement_id) for s in found] == [("qb_a", None)]
+
+
+def test_no_scratch_for_a_healthy_starter_a_benched_player_or_a_started_game():
+    points = {"rb_a": 15.0, "rb_b": 6.0, "wr_a": 9.0, "wr_b": 5.0}
+    _, found = _changes(("RB", "WR"), points, ("rb_a", "wr_a"),
+                        started=["wr_a"], out=["rb_b", "wr_a"])
+    assert found == []
+
+
+def test_two_scratches_get_different_replacements():
+    points = {"rb_a": 15.0, "rb_b": 14.0, "rb_c": 6.0, "rb_d": 9.0}
+    _, found = _changes(("RB", "RB"), points, ("rb_a", "rb_b"), out=["rb_a", "rb_b"])
+    assert {s.replacement_id for s in found} == {"rb_c", "rb_d"}
+
+
+def test_best_changes_still_reports_what_is_too_late_to_fix():
+    points = {"rb_a": 5.0, "rb_b": 15.0, "wr_a": 8.0, "wr_b": 11.0}
+    rows, _ = _changes(("RB", "WR"), points, ("rb_a", "wr_a"), started=["rb_a"])
+    assert [(r.status, r.optimal_player_id, r.delta) for r in rows] == [
+        ("missed", "rb_b", 10.0), ("suggested_swap", "wr_b", 3.0)]

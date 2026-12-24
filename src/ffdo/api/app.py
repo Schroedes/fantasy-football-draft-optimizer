@@ -393,6 +393,9 @@ def create_app() -> FastAPI:
     roster_count_caches: dict[str, _TTLCache] = {}
     weekly_proj_caches: dict[tuple[int, int], _TTLCache] = {}
     espn_weekly_caches: dict[tuple[int, int], _TTLCache] = {}
+    # Shorter than the projections it comes with: inactive players are named
+    # 90 minutes before kickoff, and that is when a scratched starter matters.
+    injury_caches: dict[tuple[int, int], _TTLCache] = {}
     # (season, week) -> the average, for finished weeks where both sources
     # answered. Kept for good -- see `_projections_through`.
     both_sources_weeks: dict[tuple[int, int], dict] = {}
@@ -485,6 +488,46 @@ def create_app() -> FastAPI:
             return averaged
 
         return _weekly_proj_cache_for(season, week).get(_load)
+
+    def _with_current_injuries(
+        sleeper: client_mod.SleeperClient, nfl, profiles: dict,
+    ) -> dict:
+        """`profiles` with each player's injury status as of the last few
+        minutes. The player list they come from is up to a day old, so alone
+        it misses anyone ruled out on game day. If the status can't be
+        fetched, the last one that could is used, or the list's own."""
+        cache = injury_caches.setdefault((nfl.season, nfl.week), _TTLCache(ttl_seconds=300))
+
+        def _load() -> dict[str, str | None]:
+            try:
+                return weekly_projections_mod.fetch_injuries(sleeper, nfl.season, nfl.week)
+            except _FEED_ERRORS as exc:
+                logging.getLogger("ffdo.api").warning(
+                    "injury status: fetch failed for week %s (%s)", nfl.week, exc)
+                return cache.value or {}
+
+        changed = {pid: replace(profiles[pid], injury_status=status)
+                   for pid, status in cache.get(_load).items()
+                   if pid in profiles and profiles[pid].injury_status != status}
+        return {**profiles, **changed}
+
+    def _scratches_json(nfl, rows, starters, locked_teams, profiles, valued, lg) -> list[dict]:
+        """Your starters who are ruled out before their game, for the alert."""
+        if nfl.season_type != "regular" or nfl.complete:
+            return []   # the lineup is last season's leftovers
+
+        def _name(pid: str) -> dict:
+            return {"player_id": pid, "name": profiles[pid].full_name,
+                    "team": profiles[pid].team}
+
+        return [
+            {**_name(s.player_id), "slot_label": s.slot_label, "status": s.status,
+             "moves": _moves_json(s, lg, profiles),
+             "replacement": None if s.replacement_id is None else {
+                 **_name(s.replacement_id),
+                 "points": round(valued[s.replacement_id].projected_points, 1)}}
+            for s in weekly_lineup_mod.scratches(rows, starters, locked_teams, profiles)
+        ]
 
     def _projections_through(
         season: int, week: int, *, espn_id_index: dict, profiles: dict,
@@ -1770,6 +1813,7 @@ def create_app() -> FastAPI:
             weekly_proj = _weekly_projections(
                 sleeper, nfl.season, nfl.week,
                 espn_id_index=espn_id_index, profiles=profiles)
+            profiles = _with_current_injuries(sleeper, nfl, profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -1787,7 +1831,7 @@ def create_app() -> FastAPI:
         if lg.roster_id is None:
             return {
                 "nfl_week": {"season": nfl.season, "week": nfl.week},
-                "week_locked": False, "swaps_suggested": 0, "diff": [],
+                "week_locked": False, "swaps_suggested": 0, "scratches": [], "diff": [],
                 "ledger": None,
             }
 
@@ -1825,9 +1869,8 @@ def create_app() -> FastAPI:
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         your_valued = ({pid: valued[pid] for pid in you_roster.player_ids if pid in valued}
                       if you_roster is not None else {})
-        optimal = weekly_lineup_mod.optimal_slots(your_valued, lg)
-        diff_rows = weekly_lineup_mod.diff(
-            current_starters, optimal, locked_teams, valued, profiles, lg)
+        diff_rows = weekly_lineup_mod.best_changes(
+            current_starters, your_valued, locked_teams, profiles, lg)
 
         record = _LINEUP_LEDGER.record_if_absent(
             lg.league_key, nfl.season, nfl.week,
@@ -1852,6 +1895,8 @@ def create_app() -> FastAPI:
             "nfl_week": {"season": nfl.season, "week": nfl.week},
             "week_locked": locked_now,
             "swaps_suggested": sum(1 for d in diff_rows if d.status == "suggested_swap"),
+            "scratches": _scratches_json(nfl, diff_rows, current_starters, locked_teams,
+                                         profiles, valued, lg),
             "diff": [
                 {"slot_index": d.slot_index, "slot_label": d.slot_label,
                  "status": d.status,
@@ -1886,7 +1931,7 @@ def create_app() -> FastAPI:
                 # recommend, same posture as #2's `your_roster: null`.
                 return {
                     "nfl_week": {"season": nfl.season, "week": nfl.week},
-                    "week_locked": False, "swaps_suggested": 0, "diff": [],
+                    "week_locked": False, "swaps_suggested": 0, "scratches": [], "diff": [],
                     "ledger": None,
                 }
 
@@ -1897,6 +1942,7 @@ def create_app() -> FastAPI:
             weekly_proj = _weekly_projections(
                 sleeper, nfl.season, nfl.week,
                 espn_id_index=espn_id_index, profiles=profiles)
+            profiles = _with_current_injuries(sleeper, nfl, profiles)
 
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
@@ -1932,9 +1978,8 @@ def create_app() -> FastAPI:
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         your_valued = ({pid: valued[pid] for pid in you_roster.player_ids if pid in valued}
                       if you_roster is not None else {})
-        optimal = weekly_lineup_mod.optimal_slots(your_valued, lg)
-        diff_rows = weekly_lineup_mod.diff(
-            current_starters, optimal, locked_teams, valued, profiles, lg)
+        diff_rows = weekly_lineup_mod.best_changes(
+            current_starters, your_valued, locked_teams, profiles, lg)
 
         record = _LINEUP_LEDGER.record_if_absent(
             lg.league_key, nfl.season, nfl.week,
@@ -1959,6 +2004,8 @@ def create_app() -> FastAPI:
             "nfl_week": {"season": nfl.season, "week": nfl.week},
             "week_locked": locked_now,
             "swaps_suggested": sum(1 for d in diff_rows if d.status == "suggested_swap"),
+            "scratches": _scratches_json(nfl, diff_rows, current_starters, locked_teams,
+                                         profiles, valued, lg),
             "diff": [
                 {"slot_index": d.slot_index, "slot_label": d.slot_label,
                  "status": d.status,
@@ -2396,6 +2443,7 @@ def create_app() -> FastAPI:
             weekly_proj = _weekly_projections(
                 sleeper, nfl_now.season, nfl_now.week,
                 espn_id_index=espn_id_index, profiles=profiles)
+            profiles = _with_current_injuries(sleeper, nfl_now, profiles)
             try:
                 games = _schedule_cache_for(nfl_now.season, nfl_now.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl_now.season, nfl_now.week))
@@ -2438,7 +2486,8 @@ def create_app() -> FastAPI:
             return {
                 "league_key": lg.league_key, "name": lg.name, "provider": lg.provider,
                 "resolved_format": lg.resolved_format, "record": None,
-                "power_rank": None, "matchup": None, "starters": [], "flags": {},
+                "power_rank": None, "matchup": None, "starters": [], "scratches": [],
+                "flags": {},
             }
 
         matchup = None
@@ -2484,9 +2533,8 @@ def create_app() -> FastAPI:
         weekly_valued = weekly_lineup_mod.weekly_value(
             all_pids, lg, weekly_points=weekly_proj, profiles=profiles, bye_teams=bye_teams)
         your_weekly_valued = {pid: weekly_valued[pid] for pid in you.player_ids if pid in weekly_valued}
-        optimal = weekly_lineup_mod.optimal_slots(your_weekly_valued, lg)
-        diff_rows = weekly_lineup_mod.diff(
-            current_starters, optimal, locked_teams, weekly_valued, profiles, lg)
+        diff_rows = weekly_lineup_mod.best_changes(
+            current_starters, your_weekly_valued, locked_teams, profiles, lg)
 
         def _starter_row(d) -> dict:
             prof = profiles.get(d.current_player_id) if d.current_player_id else None
@@ -2520,6 +2568,8 @@ def create_app() -> FastAPI:
             "power_rank": power_rank,
             "matchup": matchup,
             "starters": [_starter_row(d) for d in diff_rows],
+            "scratches": _scratches_json(nfl_now, diff_rows, current_starters, locked_teams,
+                                         profiles, weekly_valued, lg),
             "flags": flags,
         }
 
@@ -2552,7 +2602,8 @@ def create_app() -> FastAPI:
             return {
                 "league_key": lg.league_key, "name": lg.name, "provider": lg.provider,
                 "resolved_format": lg.resolved_format, "record": None,
-                "power_rank": None, "matchup": None, "starters": [], "flags": {},
+                "power_rank": None, "matchup": None, "starters": [], "scratches": [],
+                "flags": {},
             }
 
         sleeper = client_mod.SleeperClient()
@@ -2564,6 +2615,7 @@ def create_app() -> FastAPI:
             weekly_proj = _weekly_projections(
                 sleeper, nfl.season, nfl.week,
                 espn_id_index=espn_id_index, profiles=profiles)
+            profiles = _with_current_injuries(sleeper, nfl, profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -2618,9 +2670,8 @@ def create_app() -> FastAPI:
         weekly_valued = weekly_lineup_mod.weekly_value(
             all_pids, lg, weekly_points=weekly_proj, profiles=profiles, bye_teams=bye_teams)
         your_weekly_valued = {pid: weekly_valued[pid] for pid in you.player_ids if pid in weekly_valued}
-        optimal = weekly_lineup_mod.optimal_slots(your_weekly_valued, lg)
-        diff_rows = weekly_lineup_mod.diff(
-            current_starters, optimal, locked_teams, weekly_valued, profiles, lg)
+        diff_rows = weekly_lineup_mod.best_changes(
+            current_starters, your_weekly_valued, locked_teams, profiles, lg)
 
         def _starter_row(d) -> dict:
             prof = profiles.get(d.current_player_id) if d.current_player_id else None
@@ -2698,6 +2749,8 @@ def create_app() -> FastAPI:
             "power_rank": power_rank,
             "matchup": matchup,
             "starters": [_starter_row(d) for d in diff_rows],
+            "scratches": _scratches_json(nfl, diff_rows, current_starters, locked_teams,
+                                         profiles, weekly_valued, lg),
             "flags": flags,
         }
 

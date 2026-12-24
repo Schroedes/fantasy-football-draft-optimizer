@@ -366,3 +366,32 @@ def test_home_summary_excludes_reserve_and_taxi_players_from_drop_candidates(
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/home-summary")
     assert res.status_code == 200
     assert captured["your_roster_ids"] == ["p_qb"]
+
+
+# p_rb starts for you in both leagues and is ruled out in the weekly feed only.
+_RB_RULED_OUT = [{"player_id": "p_rb", "stats": {}, "player": {"injury_status": "Out"}}]
+
+
+def test_home_summary_flags_a_scratched_starter(monkeypatch, tmp_path):
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked())
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    resp = {**_base_resp(), "/projections/nfl/2026/10": _RB_RULED_OUT}
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", lambda *a, **k: _FakeClient(resp))
+    body = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/home-summary").json()
+    assert [(s["name"], s["status"], s["replacement"]) for s in body["scratches"]] == [
+        ("R B", "Out", None)]
+
+
+def test_home_summary_espn_flags_a_scratched_starter(monkeypatch, tmp_path):
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_espn_home_tracked())
+    store.put_credential(ProviderCredential("espn", "{SWID}", "s2value", "{SWID}", "t"))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    resp = {**_base_resp(), "/projections/nfl/2026/10": _RB_RULED_OUT}
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", lambda *a, **k: _FakeClient(resp))
+    FakeEspn, _calls = _recording_espn_client({
+        "seasons/2026/players": _ESPN_PLAYER_POOL_RAW, "leagues/E1": _ESPN_LEAGUE_RAW})
+    monkeypatch.setattr("ffdo.ingest.espn.client.EspnClient", FakeEspn)
+    body = TestClient(create_app()).get("/api/leagues/espn:E1:2026/home-summary").json()
+    assert [(s["name"], s["replacement"]) for s in body["scratches"]] == [("R B", None)]
