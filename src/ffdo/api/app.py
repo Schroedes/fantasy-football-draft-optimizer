@@ -8,6 +8,7 @@ import logging
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -374,6 +375,9 @@ def create_app() -> FastAPI:
     # draft board's cache must never do. A 24h TTL because the preseason
     # anchor is, by definition, not changing during the season.
     season_proj_anchor_caches: dict[int, _TTLCache] = {}
+    # The ADP from the same answer, saved by `_load_projection_anchor`. ADP is
+    # fixed at draft time, so it is good even when the projections aren't.
+    season_adp: dict[int, dict] = {}
     # Keyed by league_key, warmed as a side effect of `_assemble_season` (the
     # season view) rather than fetched independently -- this is the
     # "needs_attention" signal for the `/api/leagues` switcher. It is
@@ -386,6 +390,9 @@ def create_app() -> FastAPI:
     roster_count_caches: dict[str, _TTLCache] = {}
     weekly_proj_caches: dict[tuple[int, int], _TTLCache] = {}
     espn_weekly_caches: dict[tuple[int, int], _TTLCache] = {}
+    # (season, week) -> the average, for finished weeks where both sources
+    # answered. Kept for good -- see `_projections_through`.
+    both_sources_weeks: dict[tuple[int, int], dict] = {}
     # A short TTL, not the 900s the other weekly-scoped cache above uses:
     # `schedule_mod.week_games` fetches Sleeper's ENTIRE season schedule
     # (unofficial, undocumented) and filters to this week client-side, so
@@ -423,11 +430,12 @@ def create_app() -> FastAPI:
         return espn_weekly_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
 
     def _weekly_projections(
-        sleeper: client_mod.SleeperClient, nfl, *,
-        espn_id_index: dict, profiles: dict,
+        sleeper: client_mod.SleeperClient, season: int, week: int, *,
+        espn_id_index: dict, profiles: dict, finished: bool = False,
     ) -> dict[str, models_mod.WeeklyProjection]:
-        """This week's projections: Sleeper's averaged with ESPN's, or
+        """One week's projections: Sleeper's averaged with ESPN's, or
         whichever one answers. Raises `RuntimeError` if neither does.
+        `finished` says the week is over, so a full answer can be kept.
 
         The result is cached even when a source failed. ESPN's answer is also
         cached on its own, failure included: with both sources down there is
@@ -437,37 +445,67 @@ def create_app() -> FastAPI:
             log = logging.getLogger("ffdo.api")
             try:
                 projected = espn_weekly_mod.parse(
-                    espn_weekly_mod.fetch(nfl.season, nfl.week), nfl.season, nfl.week,
+                    espn_weekly_mod.fetch(season, week), season, week,
                     espn_id_index=espn_id_index, profiles=profiles)
             except _FEED_ERRORS as exc:
                 log.warning("weekly projections: ESPN failed for week %s (%s)",
-                            nfl.week, exc)
+                            week, exc)
                 return {}
             if not projected:
                 log.warning("weekly projections: ESPN had no usable projections "
-                            "for week %s", nfl.week)
+                            "for week %s", week)
             return projected
 
         def _load() -> dict[str, models_mod.WeeklyProjection]:
             log = logging.getLogger("ffdo.api")
             from_sleeper, sleeper_error = {}, None
             try:
-                from_sleeper = weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week)
+                from_sleeper = weekly_projections_mod.fetch(sleeper, season, week)
             except _FEED_ERRORS as exc:
                 sleeper_error = exc
                 log.warning("weekly projections: Sleeper failed for week %s (%s)",
-                            nfl.week, exc)
+                            week, exc)
 
-            from_espn = _espn_weekly_cache_for(nfl.season, nfl.week).get(_load_espn)
+            from_espn = _espn_weekly_cache_for(season, week).get(_load_espn)
             if sleeper_error is not None and not from_espn:
                 # Callers turn this into a 502. They don't catch everything a
                 # malformed answer raises.
                 raise RuntimeError(
-                    f"no weekly projections for week {nfl.week}") from sleeper_error
-            return proj_mod.average_weekly(
+                    f"no weekly projections for week {week}") from sleeper_error
+            averaged = proj_mod.average_weekly(
                 from_sleeper, from_espn, stat_keys=espn_weekly_mod.STAT_KEYS.values())
+            if finished and from_sleeper and from_espn:
+                both_sources_weeks[(season, week)] = averaged
+            return averaged
 
-        return _weekly_proj_cache_for(nfl.season, nfl.week).get(_load)
+        return _weekly_proj_cache_for(season, week).get(_load)
+
+    def _projections_through(
+        season: int, week: int, *, espn_id_index: dict, profiles: dict,
+    ) -> list[dict[str, models_mod.WeeklyProjection] | None]:
+        """The projections for weeks 1 to `week`, `None` for a week neither
+        source has. A finished week's no longer change, so once both sources
+        have answered for one it is never fetched again."""
+        sleeper = client_mod.SleeperClient()
+
+        def _one(this_week: int) -> dict[str, models_mod.WeeklyProjection] | None:
+            if (season, this_week) in both_sources_weeks:
+                return both_sources_weeks[(season, this_week)]
+            return _load_or_last_copy(
+                ("weekly projections", season, this_week),
+                lambda: _weekly_projections(
+                    sleeper, season, this_week,
+                    espn_id_index=espn_id_index, profiles=profiles,
+                    finished=this_week < week),
+                lambda: _weekly_proj_cache_for(season, this_week).value,
+                f"weekly projections fetch failed for {season} week {this_week} -- "
+                "values use the last copy, or do without that week")
+
+        try:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                return list(pool.map(_one, range(1, week + 1)))
+        finally:
+            sleeper.close()
 
     def _schedule_cache_for(season: int, week: int) -> _TTLCache:
         return schedule_caches.setdefault((season, week), _TTLCache(ttl_seconds=60))
@@ -559,7 +597,7 @@ def create_app() -> FastAPI:
         and it is not a provider outage.
         """
         try:
-            proj, _adp = _load_projections(sleeper, season)
+            proj, season_adp[season] = _load_projections(sleeper, season)
             return proj
         except proj_mod.ContaminatedProjectionError:
             logging.getLogger("ffdo.api").warning(
@@ -569,7 +607,8 @@ def create_app() -> FastAPI:
                 f"{client_mod.PROJECTIONS}/{season}"
                 "?season_type=regular&position[]=QB&position[]=RB"
                 "&position[]=WR&position[]=TE&position[]=DEF&position[]=K")
-            proj, _adp = proj_mod.parse(raw, season, allow_contaminated=True)
+            proj, season_adp[season] = proj_mod.parse(
+                raw, season, allow_contaminated=True)
             return proj
 
     def _past_season_stats(sleeper: client_mod.SleeperClient, lg: TrackedLeague):
@@ -637,6 +676,25 @@ def create_app() -> FastAPI:
         if lg.provider == "espn":
             return {**scored, **league_points}
         return {**league_points, **scored}
+
+    def _rest_of_season_values(
+        lg: TrackedLeague, through_week: int, *, proj_anchor: dict, profiles: dict,
+        league_points: dict[str, float], season_stats: dict | None,
+    ) -> dict[str, models_mod.ValuedPlayer]:
+        """What every player is worth in `lg`, the same on every screen. Call
+        it once `players_cache` and the projection anchor are loaded."""
+        weekly = adp = None
+        if lg.resolved_format != "dynasty":
+            _profiles, espn_id_index = players_cache.value
+            coming_week = min(through_week + 1, player_values_mod.season_weeks(lg.season))
+            weekly = _projections_through(
+                lg.season, coming_week, espn_id_index=espn_id_index, profiles=profiles)
+            adp = _adp_means(season_adp.get(lg.season, {}), lg)
+        return player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, league_points),
+            through_week=through_week, season_stats=season_stats,
+            weekly=weekly, adp=adp)
 
     def _load_teams(sleeper: client_mod.SleeperClient, league_id: str):
         return teams_mod.parse(
@@ -1449,12 +1507,11 @@ def create_app() -> FastAPI:
         already normalized to `RosterEntry` + Sleeper player ids."""
         # THE FROZEN SEAM (see engine/ros_value.py): sub-project #4 swaps the
         # body of `roster_value` for a real multi-year model and keeps its
-        # call shape (reached through `player_values`). Nothing here may reach
+        # call shape (reached through `_rest_of_season_values`). Nothing here may reach
         # inside it.
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         # Warms the `needs_attention` signal the `/api/leagues` switcher
         # reads -- best-effort and side-effect-only: this endpoint's own
@@ -1659,7 +1716,8 @@ def create_app() -> FastAPI:
             nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             weekly_proj = _weekly_projections(
-                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
+                sleeper, nfl.season, nfl.week,
+                espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -1785,7 +1843,8 @@ def create_app() -> FastAPI:
             current_starters = rosters_mod.raw_starters(
                 sleeper, lg.provider_league_id, lg.roster_id)
             weekly_proj = _weekly_projections(
-                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
+                sleeper, nfl.season, nfl.week,
+                espn_id_index=espn_id_index, profiles=profiles)
 
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
@@ -1901,10 +1960,9 @@ def create_app() -> FastAPI:
 
         through_week = _through_week(nfl)
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
         return rosters, valued, profiles
 
     def _evaluate_trade_espn(lg: TrackedLeague, payload: dict) -> dict:
@@ -1993,10 +2051,9 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         side_a = payload.get("side_a") or {}
         side_b = payload.get("side_b") or {}
@@ -2138,10 +2195,9 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         picks_by_owner: dict[int, list] = {}
         if capital:
@@ -2229,10 +2285,9 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
         free_agent_ids = waiver_value_mod.free_agents(set(profiles.keys()), rosters)
 
         return rosters, valued, profiles, free_agent_ids, your_picks
@@ -2287,7 +2342,8 @@ def create_app() -> FastAPI:
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
             weekly_proj = _weekly_projections(
-                sleeper, nfl_now, espn_id_index=espn_id_index, profiles=profiles)
+                sleeper, nfl_now.season, nfl_now.week,
+                espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl_now.season, nfl_now.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl_now.season, nfl_now.week))
@@ -2348,10 +2404,9 @@ def create_app() -> FastAPI:
         through_week = _through_week(nfl)
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         standings_rank = _standings_rank(rosters)
         power_rows = power_ranking_mod.rank(
@@ -2455,7 +2510,8 @@ def create_app() -> FastAPI:
                 sleeper, lg.provider_league_id, lg.roster_id)
             _profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             weekly_proj = _weekly_projections(
-                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
+                sleeper, nfl.season, nfl.week,
+                espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -2686,10 +2742,9 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         # A trade can be years old -- a player long since dropped/traded
         # again has no live roster to be found on, but still has a Sleeper
@@ -2829,10 +2884,9 @@ def create_app() -> FastAPI:
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
@@ -2930,10 +2984,9 @@ def create_app() -> FastAPI:
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
-        valued = player_values_mod.rest_of_season_values(
-            lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, actuals),
-            through_week=through_week, season_stats=season_stats)
+        valued = _rest_of_season_values(
+            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+            league_points=actuals, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
