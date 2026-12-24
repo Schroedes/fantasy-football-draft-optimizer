@@ -1,0 +1,6 @@
+configuration:
+  notify_service:
+    name: Phone to notify
+    description: >-
+      Which phone gets late-scratch alerts, such as mobile_app_pixel_9. Leave it
+      empty if only one phone has the Home Assistant app.

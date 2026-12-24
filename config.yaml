@@ -1,7 +1,7 @@
 # Home Assistant app (add-on) definition. See docs/home-assistant.md.
 # Home Assistant only offers an update when `version` changes.
 name: Fantasy Football Draft Optimizer
-version: "0.1.8"
+version: "0.1.9"
 slug: ffdo
 description: Draft board and season companion for Sleeper and ESPN leagues
 url: https://github.com/Schroedes/fantasy-football-draft-optimizer
@@ -16,6 +16,11 @@ webui: "http://[HOST]:[PORT:8000]/"
 watchdog: "http://[HOST]:[PORT:8000]/healthz"
 # Stop the app while it is backed up, so the SQLite file is never copied mid-write.
 backup: cold
+# Late-scratch alerts are pushed to your phone through Home Assistant.
+homeassistant_api: true
+options: {}
+schema:
+  notify_service: str?
 map:
   - type: app_config
     read_only: false

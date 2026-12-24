@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
 from ffdo import recorder
+from ffdo.api import scratch_push
 from ffdo.api.background_value import BackgroundValue
 from ffdo.api.draft_pick_ledger import DraftPickLedger
 from ffdo.api.lineup_ledger import LineupLedger
@@ -287,7 +289,19 @@ def _uncached(url: str) -> str:
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="ffdo")
+    @asynccontextmanager
+    async def _lifespan(_app):
+        push = scratch_push.from_environment(
+            lambda: _STORE.list(), _week_games_now, _scratches_now, Path("data") / "ffdo.db")
+        if push is not None:
+            push.start()
+        try:
+            yield
+        finally:
+            if push is not None:
+                push.stop()
+
+    app = FastAPI(title="ffdo", lifespan=_lifespan)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -1795,7 +1809,7 @@ def create_app() -> FastAPI:
                                 proj_anchor, actuals, _standings_rank(rosters),
                                 capital, season_stats)
 
-    def _lineup_espn(lg: TrackedLeague) -> dict:
+    def _lineup_espn(lg: TrackedLeague, *, seen: bool = True) -> dict:
         """ESPN's weekly-lineup view. Roster identity (who's on the team,
         who's currently starting) comes from ESPN's own feed, crosswalked
         to Sleeper ids -- while weekly projections (`_weekly_projections`)
@@ -1872,12 +1886,7 @@ def create_app() -> FastAPI:
         diff_rows = weekly_lineup_mod.best_changes(
             current_starters, your_valued, locked_teams, profiles, lg)
 
-        record = _LINEUP_LEDGER.record_if_absent(
-            lg.league_key, nfl.season, nfl.week,
-            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
-        if record.followed is None and locked_now:
-            _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
-            record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)
+        ledger = _note_advice(lg, nfl, diff_rows, current_starters, locked_now) if seen else None
 
         def _player_json(pid: str | None) -> dict | None:
             if pid is None:
@@ -1907,8 +1916,19 @@ def create_app() -> FastAPI:
                  "benched": _player_json(d.benched_player_id)}
                 for d in diff_rows
             ],
-            "ledger": {"recorded_at": record.recorded_at, "followed": record.followed},
+            "ledger": ledger,
         }
+
+    def _note_advice(lg, nfl, diff_rows, current_starters, locked_now) -> dict:
+        """Save what the lineup page advises the first time you see it, and how
+        it turned out once every game has started."""
+        record = _LINEUP_LEDGER.record_if_absent(
+            lg.league_key, nfl.season, nfl.week,
+            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
+        if record.followed is None and locked_now:
+            _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
+            record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)
+        return {"recorded_at": record.recorded_at, "followed": record.followed}
 
     @app.get("/api/leagues/{league_key}/lineup")
     def get_lineup(league_key: str) -> dict:
@@ -1918,9 +1938,25 @@ def create_app() -> FastAPI:
         `_lineup_espn` builds its recommendation by crosswalking ESPN's own
         roster/starters onto them.
         """
-        lg = _load_league(league_key)
+        return _lineup(_load_league(league_key))
+
+    def _scratches_now(lg: TrackedLeague) -> list[dict]:
+        """For the phone alerts, which look before you do: `seen=False` keeps
+        that from counting as advice you were shown."""
+        return _lineup(lg, seen=False)["scratches"]
+
+    def _week_games_now() -> tuple[int, int, list[dict]]:
+        sleeper = client_mod.SleeperClient()
+        try:
+            nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
+            return nfl.season, nfl.week, _schedule_cache_for(nfl.season, nfl.week).get(
+                lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
+        finally:
+            sleeper.close()
+
+    def _lineup(lg: TrackedLeague, *, seen: bool = True) -> dict:
         if lg.provider == "espn":
-            return _lineup_espn(lg)
+            return _lineup_espn(lg, seen=seen)
 
         sleeper = client_mod.SleeperClient()
         try:
@@ -1981,12 +2017,7 @@ def create_app() -> FastAPI:
         diff_rows = weekly_lineup_mod.best_changes(
             current_starters, your_valued, locked_teams, profiles, lg)
 
-        record = _LINEUP_LEDGER.record_if_absent(
-            lg.league_key, nfl.season, nfl.week,
-            weekly_lineup_mod.suggested_lineup(diff_rows), current_starters)
-        if record.followed is None and locked_now:
-            _LINEUP_LEDGER.resolve(lg.league_key, nfl.season, nfl.week, current_starters)
-            record = _LINEUP_LEDGER.get(lg.league_key, nfl.season, nfl.week)
+        ledger = _note_advice(lg, nfl, diff_rows, current_starters, locked_now) if seen else None
 
         def _player_json(pid: str | None) -> dict | None:
             if pid is None:
@@ -2016,7 +2047,7 @@ def create_app() -> FastAPI:
                  "benched": _player_json(d.benched_player_id)}
                 for d in diff_rows
             ],
-            "ledger": {"recorded_at": record.recorded_at, "followed": record.followed},
+            "ledger": ledger,
         }
 
     def _espn_roster_context(lg: TrackedLeague):
