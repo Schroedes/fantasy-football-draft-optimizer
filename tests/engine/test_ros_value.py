@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from ffdo.domain.models import (
-    LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine, WeeklyProjection,
+    GamesSoFar, LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine,
+    WeeklyProjection,
 )
 from ffdo.engine import ros_value
 
@@ -85,40 +86,48 @@ def test_player_without_a_projection_is_omitted():
     assert "ghost" not in valued
 
 
-def test_dynasty_uses_the_real_age_curve_when_provided():
-    profiles = {"rb": _profile("rb", "RB", age=24)}
-    proj = {"rb": _proj("rb", _RB_STATS)}
-    kw = dict(season_proj=proj, profiles=profiles, actuals={}, weeks_played=0)
-    no_curve = ros_value.roster_value(["rb"], _league(), resolved_format="dynasty", **kw)
-    curve = {"RB": {25: 10.0, 26: 10.0, 27: 10.0, 28: 10.0, 29: 10.0}}
-    with_curve = ros_value.roster_value(
-        ["rb"], _league(), resolved_format="dynasty", age_curve=curve, **kw)
-    assert with_curve["rb"].projected_points > no_curve["rb"].projected_points
+def _two_backs(goal="years", **kw):
+    """A young back and an old one projected for the same points, and enough
+    worse ones to make a league."""
+    profiles = {"young": _profile("young", "RB", age=22), "old": _profile("old", "RB", age=31),
+                **{f"rb{n}": _profile(f"rb{n}", "RB") for n in range(40)}}
+    proj = {pid: _proj(pid, _RB_STATS if pid in ("young", "old") else {"rush_yd": 1500.0 - 20 * n})
+            for n, pid in enumerate(profiles)}
+    return ros_value.roster_value(
+        list(profiles), _league(), resolved_format="dynasty", season_proj=proj,
+        profiles=profiles, actuals={}, goal=goal, **{"weeks_played": 0, **kw})
 
 
-def test_dynasty_with_no_curve_or_history_matches_current_full_not_double_it():
-    """Regression for the dynasty_value doubling bug (see Task 4) --
-    verified end-to-end through roster_value, not just in dynasty_value's
-    own unit tests."""
-    profiles = {"rb": _profile("rb", "RB", age=24)}
-    proj = {"rb": _proj("rb", _RB_STATS)}
+def test_youth_counts_in_dynasty():
+    valued = _two_backs()
+    assert valued["young"].vor > 1.3 * valued["old"].vor > 0.0
+    assert valued["young"].projected_points == valued["old"].projected_points
+
+
+def test_win_now_ignores_youth_before_the_season():
+    valued = _two_backs("now")
+    assert valued["young"].vor == pytest.approx(valued["old"].vor)
+
+
+def test_kickers_are_valued_on_this_season_alone_in_dynasty():
+    league = replace(_league(), roster_positions=(*_league().roster_positions, "K"))
+    profiles = {f"k{n}": _profile(f"k{n}", "K", age=25 + n) for n in range(15)}
     valued = ros_value.roster_value(
-        ["rb"], _league(), resolved_format="dynasty", season_proj=proj,
+        list(profiles), league, resolved_format="dynasty",
+        season_proj={pid: _proj(pid, {"rush_yd": 1000.0 - 10 * n}) for n, pid in enumerate(profiles)},
         profiles=profiles, actuals={}, weeks_played=0)
-    # _RB_STATS scores ~250 pts under _league()'s scoring (see the existing
-    # comment on _RB_STATS in this file) -- with no curve/history, dynasty
-    # value must equal that ~250, not ~500.
-    assert valued["rb"].projected_points < 300.0
+    assert valued["k0"].vor == pytest.approx(12.0)      # 100 points against the thirteenth's 88
+    assert valued["k14"].vor == pytest.approx(-2.0)
 
 
-def test_redraft_branch_ignores_history_and_age_curve_entirely():
+def test_redraft_branch_ignores_history_entirely():
     profiles = {"rb": _profile("rb", "RB", age=24)}
     proj = {"rb": _proj("rb", _RB_STATS)}
     kw = dict(season_proj=proj, profiles=profiles, actuals={"rb": 50.0}, weeks_played=5)
     without = ros_value.roster_value(["rb"], _league(), resolved_format="redraft", **kw)
     with_extra = ros_value.roster_value(
         ["rb"], _league(), resolved_format="redraft",
-        history={"rb": []}, age_curve={"RB": {25: 999.0}}, **kw)
+        history={"rb": []}, **kw)
     assert without["rb"].projected_points == with_extra["rb"].projected_points
 
 
@@ -275,38 +284,46 @@ def test_adp_replaces_the_preseason_projection_in_the_second_estimate():
 
 # ---- injuries and missed games in dynasty ----
 
-def _dynasty_points(*, position="RB", injury=None, team="X", banked=75.0, weeks=15,
-                    games=None, active=True):
-    """One player projected for about 290 points who has scored `banked`."""
+def _dynasty_player(*, position="RB", injury=None, team="X", banked=75.0, weeks=15,
+                    games=None, active=True, projection=_RB_STATS, last_season=None):
+    """One player projected for about 290 points who has scored `banked`.
+    `games` is (played, missed) or (played, missed, ruled out), and
+    `last_season` (games, rushing yards)."""
     profile = replace(_profile("p", position, injury=injury, active=active), team=team)
     return ros_value.roster_value(
-        ["p"], _league(), resolved_format="dynasty", season_proj={"p": _proj("p", _RB_STATS)},
+        ["p"], _league(), resolved_format="dynasty", season_proj={"p": _proj("p", projection)},
         profiles={"p": profile}, actuals={"p": banked}, weeks_played=weeks,
-        games=None if games is None else {"p": games})["p"].projected_points
+        history=None if last_season is None else {"p": [SeasonStatLine(
+            "p", _league().season - 1, last_season[0], 18, {"rush_yd": last_season[1]})]},
+        games=None if games is None else {"p": GamesSoFar(*games)})["p"]
+
+
+def _dynasty_points(**kw):
+    return _dynasty_player(**kw).projected_points
 
 
 def test_an_injured_dynasty_player_keeps_his_future_seasons():
-    healthy = _dynasty_points(games=(5, 0), weeks=5)
-    hurt = _dynasty_points(injury="IR", games=(5, 0), weeks=5)
+    healthy = _dynasty_player(games=(5, 0), weeks=5).vor
+    hurt = _dynasty_player(injury="IR", games=(5, 0), weeks=5).vor
     # He loses the rest of this season, one of the six that count.
-    assert 0.7 * healthy < hurt < healthy
+    assert 0.6 * healthy < hurt < 0.9 * healthy
 
 
 @pytest.mark.parametrize("status", ["Out", "PUP", "Sus"])
 def test_a_shorter_absence_costs_a_dynasty_player_nothing(status):
-    assert _dynasty_points(injury=status, games=(5, 0), weeks=5) == _dynasty_points(
-        games=(5, 0), weeks=5)
+    assert _dynasty_player(injury=status, games=(5, 0), weeks=5).vor == _dynasty_player(
+        games=(5, 0), weeks=5).vor
 
 
 def test_injured_reserve_costs_less_the_less_of_the_season_is_left():
     def share(weeks):
         kw = dict(weeks=weeks, banked=15.0 * weeks, games=(weeks, 0))
-        return _dynasty_points(injury="IR", **kw) / _dynasty_points(**kw)
+        return _dynasty_player(injury="IR", **kw).vor / _dynasty_player(**kw).vor
     assert share(2) < share(10) < share(18) == 1.0
 
 
 def test_an_inactive_dynasty_player_is_still_worth_nothing():
-    assert _dynasty_points(active=False) == 0.0
+    assert _dynasty_player(active=False).vor == 0.0
 
 
 def test_games_missed_do_not_lower_a_dynasty_players_level():
@@ -323,7 +340,7 @@ def test_a_player_who_missed_nothing_is_valued_as_before():
 
 
 @pytest.mark.parametrize("kw", [
-    {"position": "QB", "games": (3, 12)},          # on the bench, as far as we can tell
+    {"position": "QB", "games": (3, 12)},          # on the bench for all twelve
     {"games": (0, 15), "banked": 0.0},             # never played
     {"games": (3, 12), "team": None},              # cut
 ])
@@ -337,9 +354,40 @@ def test_games_missed_do_not_count_against_anyone_hurt_now(position, games):
     assert _dynasty_points(games=games, **kw) > _dynasty_points(games=None, **kw)
 
 
+def test_only_the_games_a_healthy_quarterback_was_ruled_out_of_are_left_out():
+    def value(*games):
+        return _dynasty_points(position="QB", banked=36.0, games=games)
+    assert value(12, 3, 3) > value(12, 3, 1) > value(12, 3, 0)
+    # Ruled out of all three counts the same as playing every one of twelve.
+    assert value(12, 3, 3) == pytest.approx(
+        _dynasty_points(position="QB", banked=36.0, weeks=12, games=(12, 0)))
+
+
+def test_an_injured_player_nobody_projected_is_valued_on_his_last_season():
+    def value(last_season, **kw):
+        return _dynasty_points(**{"injury": "IR", "banked": 0.0, "games": (0, 15), "projection": {},
+                                  "last_season": last_season, **kw})
+    assert value((16, 1600.0)) > value((16, 800.0)) > 0.0
+    assert value((8, 800.0)) > value((16, 800.0))       # points a game, not a total
+    assert value((16, 1600.0), weeks=0, games=None) > 0.0     # before the season too
+    assert value((3, 300.0)) == 0.0                     # too few games to go on
+    assert value(None) == 0.0
+    assert value((16, 1600.0), injury=None) == 0.0      # healthy, and still nobody wants him
+    # A real projection always wins.
+    projected = dict(projection=_RB_STATS, games=(0, 15))
+    same_games = value((16, 1600.0), **projected), value((16, 800.0), **projected)
+    assert same_games[0] == same_games[1]
+
+
+def test_he_keeps_that_value_once_he_is_back():
+    def value(**kw):
+        return _dynasty_points(banked=10.0, weeks=15, projection={}, last_season=(16, 1600.0), **kw)
+    assert value(games=(1, 14)) > value(games=None)
+
+
 def test_redraft_ignores_games_missed():
     def value(games):
         return ros_value.roster_value(
             ["p"], _league(), resolved_format="redraft", season_proj={"p": _proj("p", _RB_STATS)},
             profiles={"p": _profile("p", "RB")}, actuals={"p": 75.0}, weeks_played=10, games=games)
-    assert value({"p": (5, 5)}) == value(None)
+    assert value({"p": GamesSoFar(5, 5, 5)}) == value(None)

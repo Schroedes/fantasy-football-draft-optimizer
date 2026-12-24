@@ -266,6 +266,11 @@ def test_sorted_by_vor_gain_descending_and_capped_at_top_n():
     assert result[1].free_agent_id == "fa1"
 
 
+def test_a_small_gain_is_worth_a_move_only_in_dynasty():
+    assert waiver_value.min_gain("dynasty") < waiver_value.min_gain("redraft") == 5.0
+    assert waiver_value.min_gain("keeper") == 5.0
+
+
 def test_never_drops_a_player_worth_keeping_for_this_week():
     profiles = {"fa1": _profile("fa1", "WR"), "backup": _profile("backup", "RB"),
                 "bench1": _profile("bench1", "RB")}

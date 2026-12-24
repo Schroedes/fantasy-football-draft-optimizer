@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 # Roster slots that never hold a player who can actually contribute points
 # to a starting lineup. IR/TAXI are reserve spots, not eligible for any real
@@ -45,6 +45,16 @@ class SeasonStatLine:
     @property
     def games_missed(self) -> int:
         return max(0, self.season_length - self.games_played)
+
+
+class GamesSoFar(NamedTuple):
+    """This season's games. The missed ones include those he was ruled out of;
+    he was available for the others, or on injured reserve: the feed doesn't
+    tell those two apart."""
+
+    played: int
+    missed: int
+    ruled_out: int = 0
 
 
 @dataclass(frozen=True, slots=True)

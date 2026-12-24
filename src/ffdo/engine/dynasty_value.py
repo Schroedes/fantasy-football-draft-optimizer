@@ -1,83 +1,76 @@
-"""Real, multi-year dynasty value -- replaces dynasty_curve.py's coarse,
-hand-authored per-position multiplier.
+"""What a player is worth in a dynasty league: this season and the next five.
 
-Projects a player's blended current-year value forward `horizon_years`
-using the empirically-fit per-position age-delta curve
-(engine.adjustments.fit_age_curve, repurposed here from its ORIGINAL,
-rejected use as a redraft points-adjustment -- see
-docs/superpowers/specs/2026-09-12-valuation-model-design.md §0 for why a
-"no" for that question doesn't invalidate the same data for THIS one: not
-"does this improve this year's rank prediction" but "how much future
-production does this asset have left"). Discounts each future year by a
-fixed per-year rate and a durability-based survival fraction, then
-collapses the whole multi-year picture back into a single season-scale
-annuity-equivalent value so it slots into engine.vor.compute exactly like
-a redraft value does.
+`season_outlook` says how many points to expect in each season. `value` turns
+that into one number: the points above a replacement starter in each season,
+averaged over the seasons a manager cares about. See
+docs/superpowers/specs/2026-12-24-dynasty-five-year-value-design.md, which also
+has the test on past seasons.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Final
+import math
+from collections.abc import Sequence
+from statistics import NormalDist
+from typing import Final, Literal
 
-from ffdo.domain.constants import SEASON_LENGTH
-from ffdo.domain.models import PlayerProfile, SeasonStatLine
-from ffdo.engine.adjustments import expected_games_missed
+from ffdo.domain.constants import DYNASTY_POINTS_KEPT
+from ffdo.domain.models import PlayerProfile
 
-HORIZON_YEARS: Final[int] = 5
-DISCOUNT_RATE: Final[float] = 0.15  # per year; a common dynasty-community
-                                     # convention, NOT backtested -- no clean
-                                     # out-of-sample target exists for "was
-                                     # this dynasty valuation right" the way
-                                     # ADP-vs-actual-points exists for redraft.
+Goal = Literal["years", "now"]  # win now and in the next five seasons, or only now
+
+SEASONS_AHEAD: Final[int] = 5
+# How far off an outlook can be (one standard deviation, as a share of a
+# replacement starter's points), and how fast that grows with every season.
+SPREAD: Final[float] = 0.3
+SPREAD_GROWTH: Final[float] = 0.5
+# Pick values, the fair-trade band and the smallest waiver gain are all in
+# these points, so values keep the size they had when those were chosen.
+SCALE: Final[dict[Goal, float]] = {"years": 2.5, "now": 1.25}
+
+_NORMAL = NormalDist()
 
 
-def annuity_value(
-    current_full: float,
-    profile: PlayerProfile,
-    history: Sequence[SeasonStatLine],
-    age_curve: Mapping[str, Mapping[int, float]],
+def season_outlook(full_season: float, profile: PlayerProfile) -> list[float]:
+    """Expected points this season, if healthy, and in each of the next five."""
+    kept = DYNASTY_POINTS_KEPT.get(profile.position, {})
+    outlook = [full_season]
+    for year in range(SEASONS_AHEAD):
+        share = 1.0
+        if kept and profile.age is not None:
+            share = kept[min(max(profile.age + year, min(kept)), max(kept))]
+        outlook.append(outlook[-1] * share)
+    return outlook
+
+
+def _expected_above(points: float, replacement: float, spread: float) -> float:
+    """Expected points above replacement. Never negative: whoever turns out
+    worse stays on the bench. So a wide spread helps a player near the line,
+    who may still become a starter."""
+    gap = points - replacement
+    if spread <= 0:
+        return max(0.0, gap)
+    z = gap / spread
+    return gap * _NORMAL.cdf(z) + spread * _NORMAL.pdf(z)
+
+
+def value(
+    outlook: Sequence[float],
+    replacement: float,
     *,
-    current_season: int,
-    horizon_years: int = HORIZON_YEARS,
-    discount_rate: float = DISCOUNT_RATE,
-    this_season: float | None = None,
+    season_left: float,
+    out_for_season: bool = False,
+    goal: Goal = "years",
 ) -> float:
-    """`this_season` replaces `current_full` for this season alone, for a
-    player who will miss part of it but whose later seasons are intact."""
-    if profile.age is None:
-        return current_full
-
-    season_length = SEASON_LENGTH[current_season]
-    missed = expected_games_missed(history, profile.position, current_season=current_season)
-    survival = 1.0 - (missed / season_length)
-
-    position_curve = age_curve.get(profile.position, {})
-    # Year 0 (this season, undiscounted) is folded into the SAME weighted
-    # average as every projected year -- see this module's docstring and
-    # the plan's Task 4 note for why summing year 0 on top of an average
-    # of the other years (instead of folding it in) silently doubles the
-    # result whenever `age_curve` has no data for this player's future ages.
-    total_value = current_full if this_season is None else this_season
-    total_weight = 1.0
-    cumulative_delta = 0.0
-    for year in range(1, horizon_years + 1):
-        # `age_curve[A]` is the mean points-PER-GAME delta from age A to
-        # A+1 (see adjustments.fit_age_curve's docstring). Year 1 (one
-        # season from now) is the A -> A+1 transition, so it reads
-        # `curve[age + year - 1]`, not `curve[age + year]` -- the latter
-        # silently skips the player's very next transition and reaches
-        # one year past `horizon_years` instead. And since `current_full`
-        # is a season TOTAL, not a per-game rate, the delta must be scaled
-        # by `season_length` before being added -- the same ppg-to-season
-        # conversion `adjustments.build`'s age entry already applies
-        # (`delta_ppg * length`) -- or the age effect ends up roughly
-        # `season_length`-times too small.
-        delta_ppg = position_curve.get(profile.age + year - 1, 0.0)
-        cumulative_delta += delta_ppg * season_length
-        year_value = max(0.0, current_full + cumulative_delta)
-        weight = survival / (1.0 + discount_rate) ** year
-        total_value += year_value * weight
-        total_weight += weight
-
-    return total_value / total_weight
+    """`season_left` is the share of this season still to play, and all that
+    it counts for. For "years", each later season counts in full. For "now",
+    only the next season's worth of games does."""
+    later = [1.0] * (len(outlook) - 1) if goal == "years" else [1.0 - season_left]
+    weights = [season_left, *later]
+    total = 0.0
+    for year, (points, weight) in enumerate(zip(outlook, weights, strict=False)):
+        if points <= 0 or (year == 0 and out_for_season):
+            continue
+        spread = SPREAD * replacement * math.sqrt(1.0 + SPREAD_GROWTH * year)
+        total += weight * _expected_above(points, replacement, spread)
+    return SCALE[goal] * total / sum(weights)

@@ -1,8 +1,7 @@
 #!/usr/bin/env python
 """Re-captures players_nfl/stats_{season}/projections_{season}_CONTAMINATED
 from live Sleeper into a new dated snapshot directory, so backtest/harness.py
-and scripts/fit_age_curve.py aren't stuck depending on a single frozen
-2026-08-22 capture forever. Does NOT touch the existing
+isn't stuck depending on a single frozen 2026-08-22 capture forever. Does NOT touch the existing
 data/snapshots/2026-08-22-draft-day/ directory -- writes a new, separate
 dated directory instead, so that capture stays available as a stable
 historical reference.

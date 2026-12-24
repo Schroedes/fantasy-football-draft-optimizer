@@ -10,13 +10,12 @@ redraft/keeper: value = level * weeks left, where level is points per week and
                 which predicted the rest of the season better than pace alone
                 in 8 of 8 seasons. tests/engine/test_ros_value.py holds the two
                 to the same numbers.
-dynasty:        value = dynasty_value.annuity_value(current_full, ...), where
-                current_full is a full season at the pace estimate. The
-                research tested the half-and-half only for this season's
-                points, so dynasty doesn't use it. An injury costs a player
-                the rest of this season at most, and games he missed don't
-                lower his pace -- see `_dynasty_season_value`.
-Then engine.vor.compute puts it on a value-over-replacement scale
+dynasty:        see engine/dynasty_value.py. It starts from a full season at
+                the pace estimate. The research tested the half-and-half only
+                for this season's points, so dynasty doesn't use it. An injury
+                costs a player the rest of this season at most, and games he
+                missed don't lower his pace -- see `_dynasty_full_season`.
+In redraft/keeper engine.vor.compute puts it on a value-over-replacement scale
 (redraft/keeper also folds in a durability adjustment once promoted --
 see engine/adjustments.py -- via vor.compute's existing `adjustments` kwarg).
 """
@@ -30,7 +29,8 @@ from ffdo.domain.constants import (
     ADP_STAT_CURVE, INJURY_OUT_STATUSES, OFFENSE_POSITIONS,
 )
 from ffdo.domain.models import (
-    PlayerProfile, SeasonProjection, SeasonStatLine, ValuedPlayer, WeeklyProjection,
+    GamesSoFar, PlayerProfile, SeasonProjection, SeasonStatLine, ValuedPlayer,
+    WeeklyProjection,
 )
 from ffdo.engine import adjustments, dynasty_value, vor
 from ffdo.engine.replacement import replacement_levels
@@ -39,6 +39,12 @@ from ffdo.engine.scoring import score_stats
 K = 4  # pace-blend half-life: at weeks_played == K, pace and preseason weigh equally
 GAMES = 17  # a season projection covers this many games
 LAST_ADP = 260  # a player drafted later than this counts as undrafted
+
+# For a player hurt before the season, who was never projected. In 2026 the
+# usual projection was 0.79 (RB) to 0.91 (QB, WR) of the points per game the
+# player scored the season before.
+LAST_SEASON_SHARE = 0.85
+LAST_SEASON_MIN_GAMES = 8
 
 
 def _blended_full_season(
@@ -51,27 +57,65 @@ def _blended_full_season(
     return preseason * (1.0 - w) + pace_full * w
 
 
-def _dynasty_season_value(
-    preseason: float, banked: float, profile: PlayerProfile, games: tuple[int, int] | None,
-    weeks_played: int, season_weeks: int,
-) -> tuple[float, float]:
-    """(a full healthy season, this season), in points.
+def _from_last_season(history: Sequence[SeasonStatLine], league) -> float:
+    """A full season's points, judging by the last one, or 0 if he played too
+    little of it."""
+    for line in history:
+        if line.season == league.season - 1 and line.games_played >= LAST_SEASON_MIN_GAMES:
+            per_game = score_stats(line.stats, league.scoring_settings) / line.games_played
+            return max(0.0, per_game * GAMES * LAST_SEASON_SHARE)
+    return 0.0
 
-    `games` is (played, missed) so far. Missed games are left out of the pace
-    if the player is hurt now, or has a team, has played this season and isn't
-    a quarterback. Anyone else may simply have lost his job: the feed can't
-    tell a benched quarterback from one who was injured.
+
+def _dynasty_full_season(
+    preseason: float, banked: float, profile: PlayerProfile, games: GamesSoFar | None,
+    weeks_played: int, season_weeks: int, history: Sequence[SeasonStatLine], league,
+) -> float:
+    """Points in a full healthy season.
+
+    Missed games are left out of the pace if the player is hurt now, or has a
+    team and has played this season. Anyone else may simply have lost his job,
+    and so may a healthy quarterback, who is only excused the games he was
+    ruled out of or left inactive for, which look the same in the stats. A
+    player with an excuse and no projection was hurt before the season, so last
+    season stands in for it.
     """
-    played, missed = games or (0, 0)
+    played, missed, ruled_out = games or GamesSoFar(0, 0)
+    excused = 0
     hurt = profile.injury_status in INJURY_OUT_STATUSES
-    if hurt or (played and profile.team and profile.position != "QB"):
-        weeks_counted = max(0, weeks_played - missed)
-    else:
-        weeks_counted = weeks_played
-    full = _blended_full_season(preseason, banked, weeks_counted, season_weeks)
-    if profile.injury_status != "IR":
-        return full, full  # out for a game or a few: no change to a five-year value
-    return full, full * min(1.0, weeks_played / season_weeks)
+    if hurt:
+        excused = missed
+    elif played and profile.team:
+        excused = ruled_out if profile.position == "QB" else missed
+    if (hurt or excused) and preseason <= 0:
+        preseason = _from_last_season(history, league)
+    weeks_counted = max(0, weeks_played - excused)
+    return _blended_full_season(preseason, banked, weeks_counted, season_weeks)
+
+
+def _dynasty_values(
+    full_season: Mapping[str, float], profiles: Mapping[str, PlayerProfile], league,
+    *, season_left: float, goal: dynasty_value.Goal,
+) -> dict[str, ValuedPlayer]:
+    """Kickers and defenses are worth this season's points above replacement:
+    nobody holds them for years, and the research didn't cover them."""
+    positions = {pid: profiles[pid].position for pid in full_season}
+    levels = replacement_levels(full_season, positions, league)
+    out = {}
+    for pid, points in full_season.items():
+        profile = profiles[pid]
+        if profile.position not in levels:
+            continue  # the league doesn't start this position, as in vor.compute
+        level = levels[profile.position]
+        if profile.position in OFFENSE_POSITIONS:
+            worth = dynasty_value.value(
+                dynasty_value.season_outlook(points, profile), level, season_left=season_left,
+                out_for_season=profile.injury_status == "IR", goal=goal)
+        else:
+            worth = points - level
+        out[pid] = ValuedPlayer(profile=profile, projected_points=points, adjusted_points=points,
+                                vor=worth, tier=0, adjustments={})
+    return out
 
 
 def pace_level(preseason: float, banked: float, weeks_played: int) -> float:
@@ -136,12 +180,12 @@ def roster_value(
     weeks_played: int,
     season_weeks: int = 18,
     history: Mapping[str, Sequence[SeasonStatLine]] | None = None,
-    age_curve: Mapping[str, Mapping[int, float]] | None = None,
     weekly: Sequence[Mapping[str, WeeklyProjection] | None] | None = None,
     adp: Mapping[str, float] | None = None,
-    games: Mapping[str, tuple[int, int]] | None = None,
+    games: Mapping[str, GamesSoFar] | None = None,
+    goal: dynasty_value.Goal = "years",
 ) -> dict[str, ValuedPlayer]:
-    """`games` is each player's (played, missed) so far, for dynasty only.
+    """`games` and `goal` are for dynasty only.
     `weekly` holds the projections for week 1 to the coming week, `None` for
     a week that couldn't be fetched. Without the coming week's, value rests on
     pace alone. `adp` is in the league's format; without it, the preseason
@@ -166,12 +210,9 @@ def roster_value(
         if not profile.active:
             value_pts[pid] = 0.0
         elif is_dynasty:
-            current_full, this_season = _dynasty_season_value(
-                preseason, banked, profile, (games or {}).get(pid), weeks_played, season_weeks)
-            value_pts[pid] = dynasty_value.annuity_value(
-                current_full, profile,
-                (history or {}).get(pid, ()), age_curve or {},
-                current_season=league.season, this_season=this_season)
+            value_pts[pid] = _dynasty_full_season(
+                preseason, banked, profile, (games or {}).get(pid), weeks_played, season_weeks,
+                (history or {}).get(pid, ()), league)
         elif profile.injury_status in INJURY_OUT_STATUSES:
             value_pts[pid] = 0.0
         else:
@@ -186,7 +227,11 @@ def roster_value(
                 level = (level + projection_level(drafted_as / GAMES, projected)) / 2
             value_pts[pid] = max(0.0, level * weeks_left)
 
-    if not is_dynasty and adjustments.DURABILITY_WEIGHT:
+    if is_dynasty:
+        season_left = max(0.0, 1.0 - weeks_played / season_weeks)
+        return _dynasty_values(value_pts, profiles, league, season_left=season_left, goal=goal)
+
+    if adjustments.DURABILITY_WEIGHT:
         positions = {pid: profiles[pid].position for pid in value_pts if pid in profiles}
         season_replacement = replacement_levels(value_pts, positions, league)
         replacement_ppg = {pos: level / season_weeks for pos, level in season_replacement.items()}

@@ -32,6 +32,7 @@ let _tradesData = null;   // null until the Trades tab has been opened at least 
 let _waiversData = null;  // null until the Waivers tab has been opened at least once
 let _scorecardData = null; // null until the Scorecard tab has been opened at least once
 let _targetsData = null;  // null until the Targets tab has been opened at least once
+let _targetsGoal = "years";  // dynasty only: "years", or "now" for a short-term boost
 let _choppedData = null;  // null until the Chopped tab has been opened at least once
 
 // ---- trade builder modal state ----
@@ -106,6 +107,7 @@ export async function mountSeason(container, leagueKey, meta) {
   _waiversData = null;
   _scorecardData = null;
   _targetsData = null;
+  _targetsGoal = "years";
   _choppedData = null;
   _tradeBuilderData = null;
   _tradeBuilderOpen = false;
@@ -145,6 +147,13 @@ export async function mountSeason(container, leagueKey, meta) {
     if (scopeBtn) { _scope = scopeBtn.dataset.scopeTab; render(); return; }
     const proposeBtn = e.target.closest("[data-propose-trade]");
     if (proposeBtn) { openTradeBuilder(); return; }
+    const goalBtn = e.target.closest("[data-targets-goal]");
+    if (goalBtn) {
+      _targetsGoal = goalBtn.dataset.targetsGoal;
+      _targetsData = null;
+      render();
+      return;
+    }
     const targetRow = e.target.closest("[data-target-row]");
     if (targetRow) { onTargetRowClick(Number(targetRow.dataset.targetRow)); }
   });
@@ -582,22 +591,23 @@ function renderScorecard() {
 async function loadTargets() {
   // Same stale-response guard as loadLineup()/loadTrades()/loadWaivers()/
   // loadScorecard() above.
-  const myKey = _key;
+  const myKey = _key, myGoal = _targetsGoal;
+  const stale = () => _key !== myKey || _targetsGoal !== myGoal;
   let result;
   try {
-    const res = await fetch(`/api/leagues/${encodeURIComponent(myKey)}/trade-targets`);
-    if (_key !== myKey) return;
+    const res = await fetch(`/api/leagues/${encodeURIComponent(myKey)}/trade-targets?goal=${myGoal}`);
+    if (stale()) return;
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      if (_key !== myKey) return;
+      if (stale()) return;
       result = { error: body.detail || "Couldn't load trade targets" };
     } else {
       const data = await res.json();
-      if (_key !== myKey) return;
+      if (stale()) return;
       result = data;
     }
   } catch (e) {
-    if (_key !== myKey) return;
+    if (stale()) return;
     result = { error: "Couldn't load trade targets" };
   }
   _targetsData = result;
@@ -613,8 +623,15 @@ function renderTargets() {
   if (market && !market.available) {
     return `<div class="lineup-empty">Market ranks couldn't be loaded, so there's no way to check what a trade should cost. Try again in a few minutes.</div>`;
   }
+  const goalTabs = market ? `<div class="scope-toggle" role="group" aria-label="What to trade for">
+    ${[["years", "Win for years"], ["now", "Win now"]].map(([id, label]) =>
+      `<button data-targets-goal="${id}" class="${_targetsGoal === id ? "on" : ""}" aria-pressed="${_targetsGoal === id}">${label}</button>`).join("")}
+  </div>
+  <p class="legend">${_targetsGoal === "now"
+    ? "Values here count only the next season's worth of games, starting with what's left of this one."
+    : "Values here count what's left of this season and the next five."}</p>` : "";
   if (items.length === 0) {
-    return `<div class="lineup-empty">No trade targets clear both the fairness and value-gain bar right now.</div>`;
+    return `${goalTabs}<div class="lineup-empty">No trade targets clear both the fairness and value-gain bar right now.</div>`;
   }
   const rows = items.map((s, i) => {
     const targets = s.target_players.map(p => escapeHtml(p.name)).join(", ");
@@ -629,7 +646,7 @@ function renderTargets() {
       </div>
       <div class="target-row-meta">
         <span class="target-why">${escapeHtml(s.why)}</span>
-        <span class="target-gain">+${s.net_value_gain.toFixed(1)} value</span>
+        <span class="target-gain">+${s.net_value_gain.toFixed(1)} value${longTermHTML(s)}</span>
       </div>
       ${market ? marketRanksHTML(s) : ""}
     </div>`;
@@ -637,7 +654,14 @@ function renderTargets() {
   const legend = market ? `<p class="legend">Ranks cover QB, RB, WR and TE.
     No trade here costs far more than market price. The swaps were tested on trades made before a season,
     so treat mid-season ones as ideas. ${marketCreditHTML(market)}</p>` : "";
-  return `<div class="lineup-list">${rows}</div>${legend}`;
+  return `${goalTabs}<div class="lineup-list">${rows}</div>${legend}`;
+}
+
+// What a win-now trade does to your value over this season and the next five.
+function longTermHTML(s) {
+  if (s.long_term_change == null) return "";
+  const sign = s.long_term_change < 0 ? "&minus;" : "+";
+  return `<span class="target-later">${sign}${Math.abs(s.long_term_change).toFixed(1)} long-term</span>`;
 }
 
 // Our rank beside the market's for everyone in a dynasty suggestion. A
@@ -649,8 +673,8 @@ function marketRanksHTML(s) {
     <span class="market-rank">${ours == null ? "&mdash;" : ours}</span>
     <span class="market-rank">${theirs == null ? "&mdash;" : theirs}</span>`;
   const rows = [
-    ...s.target_players.map(p => row("Get", p.name, p.our_rank, p.market_rank)),
-    ...s.offer_players.map(p => row("Give", p.name, p.our_rank, p.market_rank)),
+    ...s.target_players.map(p => row("Get", nameAndAge(p), p.our_rank, p.market_rank)),
+    ...s.offer_players.map(p => row("Give", nameAndAge(p), p.our_rank, p.market_rank)),
     ...s.offer_picks.map(p => row("Give", `${p.season} ${p.label}`, null, p.market_rank)),
   ];
   if (s.offer_players.length + s.offer_picks.length > 1) {
@@ -661,6 +685,10 @@ function marketRanksHTML(s) {
     <span class="market-head">Our rank</span><span class="market-head">Market rank</span>
     ${rows.join("")}
   </div>`;
+}
+
+function nameAndAge(p) {
+  return p.age == null ? p.name : `${p.name}, ${p.age}`;
 }
 
 // RosterAudit's terms ask for this wherever their values are shown.

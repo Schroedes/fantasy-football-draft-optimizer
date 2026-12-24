@@ -101,24 +101,24 @@ def honest_curve(year: int) -> dict:
 
 
 def app_values(year: int, key="dynasty", curve="shipped") -> pd.Series:
-    """The shipped dynasty code, fed what it would have had before the season. Its age curve was fitted on 2021-2026, which flatters it;
+    """The dynasty code as shipped up to 0.1.15, fed what it would have had before the season. Its age curve was fitted on 2021-2026, which flatters it;
     curve="honest" refits it on earlier seasons only, and curve="none" ignores age."""
-    from ffdo.domain.constants import DYNASTY_AGE_CURVE
     from ffdo.domain.models import PlayerProfile, SeasonStatLine
-    from ffdo.engine import dynasty_value, vor
+    from ffdo.engine import vor
+    from old_dynasty_value import AGE_CURVE, annuity_value
     cfg, t = CFG[key], tables.build(key, year)["df"]
     ws = weekly_stats()
     h = ws[(ws.season < year) & (ws.season >= year - 5) & (ws.week <= 18) & (ws.gp.fillna(0) > 0)].groupby(["pid", "season"]).size()
     hist = {}
     for (p, s), g in h.items():
         hist.setdefault(p, []).append(SeasonStatLine(p, s, int(g), 17 if s >= 2021 else 16, {}))
-    ages = {"shipped": DYNASTY_AGE_CURVE, "none": {}}.get(curve) if curve != "honest" else honest_curve(year)
+    ages = {"shipped": AGE_CURVE, "none": {}}.get(curve) if curve != "honest" else honest_curve(year)
     b = births()
     prof, val = {}, {}
     for p, r in t.iterrows():
         age = None if pd.isna(b[p]) else int((pd.Timestamp(DRAFT_DATE[year]) - b[p]).days // 365.25)
         prof[p] = PlayerProfile(p, p, "", r.pos, None, age, None, None, True)
-        val[p] = dynasty_value.annuity_value(float(r.proj), prof[p], hist.get(p, ()), ages, current_season=year)
+        val[p] = annuity_value(float(r.proj), prof[p], hist.get(p, ()), ages, current_season=year)
     if curve == "none":
         val = {p: float(x) for p, x in t.proj.items()}
     slots = ["QB"] + ["RB"] * 2 + ["WR"] * 3 + ["TE"] + ["FLEX"] * cfg.flex + ["SUPER_FLEX"]

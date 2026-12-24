@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Fits ADP_STAT_CURVE: the season stats a player drafted at a given rank at
 his position has gone on to produce. Prints a Python literal to review and
-paste into domain/constants.py by hand, like fit_age_curve.py.
+paste into domain/constants.py by hand.
 
 For each position and stat it fits `a - b * ln(rank + 1.5)`, the shape
 scripts/research/tables.py uses. Fitting stats instead of points lets one

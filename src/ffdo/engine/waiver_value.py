@@ -16,6 +16,12 @@ from ffdo.engine.replacement import FLEX_ELIGIBILITY
 POSITION_CAP_EXTRA: Final[dict[str, int]] = {"QB": 1, "TE": 1, "DEF": 0, "K": 0}
 
 
+def min_gain(resolved_format: str) -> float:
+    """The smallest gain worth a move. Dynasty values are never below zero, so
+    two players near the end of a bench are only a few points apart."""
+    return 1.0 if resolved_format == "dynasty" else 5.0
+
+
 def suggested_bid(
     vor_gain: float,
     remaining_budget: float,
