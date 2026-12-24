@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import errno
 import re
+import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ffdo.recorder.drafts import Auction, auctions
 from ffdo.recorder.runner import describe
-from ffdo.recorder.store import Problem, Recording
+from ffdo.recorder.store import Problem, Recording, set_aside_files
 
 if TYPE_CHECKING:
     from ffdo.recorder.web import Recorder
@@ -27,8 +31,22 @@ _KINDS = {
     "draft_picks": "Final draft picks",
     "lineup_seen": "Lineup page you opened",
     "waivers_seen": "Waiver page you opened",
+    "league_settings": "League settings",
     "nfl_state": "NFL season calendar",
     "kickoffs": "Game times",
+}
+_PAGES = {
+    "board": _KINDS["draft_board"],
+    "board/live": "Live bids on the draft board",
+    "lineup": _KINDS["lineup_seen"],
+    "waivers": _KINDS["waivers_seen"],
+}
+_STEPS = {
+    "bids": "Auction bids",
+    "draft": "Draft-day projections",
+    "run": "Scheduled recordings",
+    "check": "Looking up what is due",
+    "settings": "League settings",
 }
 _SOURCES = {"sleeper": "Sleeper", "espn": "ESPN", "app": "This app"}
 _PROVIDERS = {"sleeper": "Sleeper", "sleeper-mock": "Sleeper mock draft", "espn": "ESPN"}
@@ -43,6 +61,7 @@ _HTML = """\
 <link rel="stylesheet" href="/app.css">
 <style>
 .discovered-list small {{ display: block; color: var(--muted); overflow-wrap: anywhere; }}
+.card p {{ overflow-wrap: anywhere; }}
 </style>
 </head>
 <body>
@@ -61,12 +80,26 @@ _HTML = """\
 """
 
 
+@dataclass(frozen=True, slots=True)
+class Failure:
+    """Something that went wrong while recording. For a page, `page` says which one."""
+    step: str
+    league_key: str
+    page: str
+    reason: str  # in plain words
+    at: datetime
+
+
 def _time(stamp: str) -> str:
     return f"{datetime.fromisoformat(stamp):%Y-%m-%d %H:%M} UTC"
 
 
 def _size(count: int) -> str:
     return f"{count / 1e6:.1f} MB" if count >= 1e6 else f"{count / 1e3:.0f} kB"
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
 def _day(text: str) -> str:
@@ -79,12 +112,12 @@ def _occasion(kind: str, slot: str) -> str:
     if kind in ("nfl_state", "draft_picks"):
         return ""  # there is only one, and its name would mean nothing
     try:
-        if kind.endswith("_seen"):
+        if kind.endswith("_seen") or kind == "league_settings":
             datetime.fromisoformat(slot)
             return ""  # the time it was saved is shown anyway
         match slot.split(":", 3):
-            case [_, picks] if kind == "draft_board":
-                return f"after {int(picks)} pick{'' if int(picks) == 1 else 's'}"
+            case [_, day, picks] if kind == "draft_board":
+                return f"{_day(day)}, after {_count(int(picks), 'pick')}"
             case ["season" | "evening", day]:
                 return _day(day)
             case ["draft", _, day]:
@@ -101,18 +134,34 @@ def _occasion(kind: str, slot: str) -> str:
     return slot
 
 
+def explain(exc: Exception, source: str = "app") -> str:
+    """Why something failed, without quoting the error, which can hold anything."""
+    code = getattr(exc, "sqlite_errorcode", 0) & 0xFF  # the low byte is the primary code
+    if code == sqlite3.SQLITE_FULL or getattr(exc, "errno", None) == errno.ENOSPC:
+        return "The device has no free space left"
+    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return "The recordings file was busy"
+    if isinstance(exc, sqlite3.Error):
+        return "The recordings file could not be read or written"
+    return _in_words(source, describe(exc))
+
+
 def _reason(problem: Problem) -> str:
-    """Why something was not saved, from the few details the recorder notes."""
-    name, detail = _SOURCES.get(problem.source, problem.source), problem.detail
     if problem.status == "missed":
         return "The time to save it passed"
+    return _in_words(problem.source, problem.detail)
+
+
+def _in_words(source: str, detail: str) -> str:
+    """What the few details that the recorder notes about an error mean."""
+    name = _SOURCES.get(source, source)
     if detail == "MissingCredentialError":
         return "Connect ESPN again in the app"
     if status := re.fullmatch(r"\w+ (\d{3})", detail):
         return f"{name} answered with an error ({status[1]})"
     if re.fullmatch(r"\w*Timeout\w*", detail):
         return f"{name} did not answer in time"
-    if detail == "RuntimeError" and problem.source != "app":
+    if detail == "RuntimeError" and source != "app":
         # All that is left of a timeout or lost connection once the retries are used up.
         return f"{name} could not be reached"
     if detail in ("EmptySourceError", "no kickoff times yet"):
@@ -130,13 +179,30 @@ def _league(league_key: str, names: dict[str, str]) -> str:
     return league_key
 
 
-def _item(row: Recording | Problem, names: dict[str, str], *notes: str, badge: str = "") -> str:
-    details = " · ".join(filter(None, (
-        _SOURCES.get(row.source, row.source), _league(row.league_key, names),
-        _occasion(row.kind, row.slot), *notes)))
+def _entry(title: str, *details: str, badge: str = "") -> str:
     label = f' <span class="badge muted">{escape(badge)}</span>' if badge else ""
-    return (f'<li><span class="lg-name">{escape(_KINDS.get(row.kind, row.kind))}</span>{label}'
-            f"<small>{escape(details)}</small></li>")
+    return (f'<li><span class="lg-name">{escape(title)}</span>{label}'
+            f"<small>{escape(' · '.join(filter(None, details)))}</small></li>")
+
+
+def _item(row: Recording | Problem, names: dict[str, str], *notes: str, badge: str = "") -> str:
+    return _entry(_KINDS.get(row.kind, row.kind), _SOURCES.get(row.source, row.source),
+                  _league(row.league_key, names), _occasion(row.kind, row.slot), *notes,
+                  badge=badge)
+
+
+def _failure(failure: Failure, names: dict[str, str]) -> str:
+    return _entry(_PAGES.get(failure.page) or _STEPS[failure.step], failure.reason,
+                  _league(failure.league_key, names), _time(failure.at.isoformat()))
+
+
+def _auction(auction: Auction, names: dict[str, str]) -> str:
+    title = _league(auction.league_key, names) or f"Draft {auction.draft_id}"
+    if auction.last_bid is None:
+        return _entry(title, "No bids were saved, although the board was open during the auction",
+                      badge="Missed")
+    return _entry(title, f"{_count(auction.bids, 'bid')} saved",
+                  f"last one {_time(auction.last_bid)}")
 
 
 def _section(title: str, intro: str, items: list[str]) -> str:
@@ -145,34 +211,56 @@ def _section(title: str, intro: str, items: list[str]) -> str:
     return f'<h2>{title}</h2>{intro}<ul class="discovered-list">{"".join(items)}</ul>'
 
 
-def _contents(recorder: Recorder, path: Path, now: datetime) -> str:
-    try:
-        # Reading would create the file, and looking at the page must not.
-        if not path.exists():
-            return "<p>Nothing recorded yet.</p>"
-        saved = recorder.store.index(_SHOWN)
-        problems = recorder.store.problems()
-        size = _size(path.stat().st_size)
-    except Exception as exc:
-        recorder.warn(f"Could not read the recordings: {describe(exc)}")
-        return "<p>The recordings can't be read right now. Try again in a minute.</p>"
-
-    names = recorder.attempt("look up the league names", recorder.league_names) or {}
-    since = now - _PROBLEMS_FOR
-    recent = [p for p in problems if datetime.fromisoformat(p.updated_at) >= since]
-    summary = (f"Last saved {_time(saved[0].captured_at)}. File size: {size}." if saved
-               else "Nothing recorded yet.")
-    return f"<p>{summary}</p>" + _section(
+def _recordings(recorder: Recorder, path: Path, names: dict[str, str],
+                now: datetime) -> tuple[str, str]:
+    """A summary of the recordings file, and the lists of what is in it."""
+    # Reading would create the file, and looking at the page must not.
+    if not path.exists():
+        return "Nothing recorded yet.", ""
+    saved = recorder.store.index(_SHOWN)
+    recent = [p for p in recorder.store.problems()
+              if datetime.fromisoformat(p.updated_at) >= now - _PROBLEMS_FOR]
+    # Those without bids first, then the latest.
+    bidding = sorted(auctions(recorder.store), reverse=True,
+                     key=lambda auction: (auction.last_bid is None, auction.last_bid or ""))
+    summary = (f"Last saved {_time(saved[0].captured_at)}. "
+               f"File size: {_size(path.stat().st_size)}." if saved else "Nothing recorded yet.")
+    return summary, _section(
         "Not saved in the last 14 days",
         "<p>Missed: the time to save it has passed, so it stays missing.<br>"
         "Failed: the last try did not work. It is tried again while there is still time.</p>",
         [_item(p, names, _reason(p), _time(p.updated_at), badge=p.status.capitalize())
          for p in recent],
+    ) + _section("Auction bids", "", [_auction(auction, names) for auction in bidding],
     ) + _section(f"Latest {_SHOWN} saved", "",
                  [_item(r, names, _time(r.captured_at)) for r in saved])
+
+
+def _damaged(files: list[str]) -> str:
+    if not files:
+        return ""
+    return ("<p>The recordings file was damaged, so a new one was started. The season so far, up "
+            "to then, is in the damaged file, which the download leaves out. Keep it, because "
+            "much of it can often be recovered. It is in the app's data folder: "
+            f"{escape(', '.join(files))}</p>")
 
 
 def render(recorder: Recorder, path: Path, now: datetime) -> str:
     status = ("The recorder is running." if recorder.running else
               "The recorder is not running, so nothing new is being saved.")
-    return _HTML.format(body=f"<p>{status}</p>{_contents(recorder, path, now)}")
+    names = recorder.attempt("look up the league names", recorder.league_names) or {}
+    damaged = recorder.attempt("look for damaged files", set_aside_files, path) or []
+    try:
+        summary, lists = _recordings(recorder, path, names, now)
+    except Exception as exc:
+        recorder.warn(f"Could not read the recordings: {describe(exc)}")
+        summary, lists = "The recordings can't be read right now. Try again in a minute.", ""
+    # These are not in the file, so they show even when it can't be written or read.
+    failures = [f for f in recorder.failures.copy().values() if now - f.at <= _PROBLEMS_FOR]
+    went_wrong = _section(
+        "Went wrong",
+        "<p>Something may be missing from around these times. An entry goes away once the "
+        "same thing works again, after 14 days, or when the app restarts.</p>",
+        [_failure(f, names) for f in sorted(failures, key=lambda f: f.at, reverse=True)])
+    return _HTML.format(
+        body=f"<p>{status}</p><p>{summary}</p>{_damaged(damaged)}{went_wrong}{lists}")

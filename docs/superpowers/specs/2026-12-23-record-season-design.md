@@ -57,10 +57,11 @@ The research in `docs/research/optimizer-research-report.md` was limited by data
 | Weekly projections, both sources, with injury status, plus the lineup page for each league | Friday | 17:00 to 05:00 Saturday |
 | The same | Each separate kickoff time | From 60 minutes before until kickoff |
 | Waiver advice for each league, and all processed claims for this week and last | Every evening in the season | 02:00 to 11:00. The user's leagues process claims from about 11:00 |
-| Draft board advice (undrafted players, plan, prices) | The first board shown at each number of picks made, mock drafts included | While the board is open |
+| Draft board advice (undrafted players, plan, prices, which team is yours) | The first board shown at each number of picks made on each recording day, mock drafts included. The day counts because ESPN's number stays 0 during the draft | While the board is open |
 | Final picks | When the draft completes, even if the page was closed | Retried until saved |
-| High bid, who holds it, who has passed | Every second, when it changes | Until two minutes after the board was last polled |
+| High bid, who holds it, who has passed | Every second while the draft is on, else every 10 seconds, when it changes | Until two minutes after the board was last polled |
 | Lineup and waiver pages the user opens | When the content differs from the last copy | – |
+| League settings (the fields of `leagues.json`), mock drafts included | When they differ from the last copy | – |
 
 Kickoff times come from ESPN's public scoreboard, because Sleeper's schedule has dates only. The last good copy is reused if the scoreboard is down.
 
@@ -69,6 +70,9 @@ Kickoff times come from ESPN's public scoreboard, because Sleeper's schedule has
 - Each source is saved on its own. If one is down, the other is kept and the failed one is retried until the window closes: every five minutes before a kickoff, every 30 minutes in longer windows.
 - When a window closes without a copy, that part is marked **missed**. It is never filled in later.
 - Windows from before the recorder was first started are not reported as missed.
+- A failure that can't be noted in the file, as on a full disk, is kept in memory and shown on `/recordings` until the same thing works again, for at most 14 days. The page also names damaged files that were set aside, and shows how many bids of each auction were saved.
+- After a snapshot run that crashed or timed out, the next one waits 30 minutes. While a draft board has been open in the last 10 minutes, runs wait too. Neither holds back a run with a window that closes within an hour, and the draft-day snapshot never waits.
+- A saved time that lies in the future counts as out of date, because the device's clock can be wrong after a restart.
 
 ### Storage
 

@@ -24,7 +24,9 @@ from ffdo.domain.models import (
 from ffdo.ingest.espn.client import EspnClient
 from ffdo.recorder import drafts, sources
 from ffdo.recorder.drafts import (
+    Auction,
     BidWatcher,
+    auctions,
     finish_draft,
     finish_drafts,
     is_complete,
@@ -104,10 +106,39 @@ def test_the_first_board_at_each_number_of_picks_is_kept(store):
     assert saved == [True, False, True]
     rows = store.load("draft_board")
     assert [(r.slot, r.source, r.league_key, r.season, r.captured_at) for r in rows] == [
-        ("D1:0", "app", SLEEPER, 2026, T0.isoformat()),
-        ("D1:1", "app", SLEEPER, 2026, (T0 + 2 * MINUTE).isoformat()),
+        ("D1:2026-08-24:0", "app", SLEEPER, 2026, T0.isoformat()),
+        ("D1:2026-08-24:1", "app", SLEEPER, 2026, (T0 + 2 * MINUTE).isoformat()),
     ]
     assert [r.payload["inflation"] for r in rows] == [1.0, 1.2]
+
+
+def test_an_early_look_does_not_block_the_board_of_draft_day(store, espn):
+    # ESPN's count stays at 0 for the whole draft.
+    league = _league(ESPN, "77")
+    early = T0 - 2 * DAY
+    saved = [save_board(store, league, _board(0, inflation=inflation), at)
+             for inflation, at in ((1.0, early), (1.1, early + HOUR), (1.2, T0), (1.3, T0 + HOUR))]
+
+    assert saved == [True, False, True, False]
+    rows = store.load("draft_board")
+    assert [(r.slot, r.payload["inflation"]) for r in rows] == [
+        ("77:2026-08-22:0", 1.0), ("77:2026-08-24:0", 1.2)]
+
+    espn({"draftDetail": {"drafted": True, "picks": [_espn_pick(1, 4001)]}})
+    _finish_all(store, T0 + 2 * HOUR, lambda: CREDENTIAL)
+    assert [r.slot for r in store.load("draft_picks")] == ["77"]
+
+
+@pytest.mark.parametrize("rosters, expected", [
+    ([{"roster_id": 4, "is_you": False}, {"roster_id": 7, "is_you": True}], 7),
+    ([{"roster_id": 4, "is_you": False}], None),
+    ([], None),
+])
+def test_a_board_tells_which_seat_is_yours(store, rosters, expected):
+    save_board(store, _league(), _board(rosters=rosters), T0)
+
+    [row] = store.load("draft_board")
+    assert row.payload["your_roster_id"] == expected
 
 
 def test_a_saved_board_has_undrafted_players_and_no_teams(store, path):
@@ -171,7 +202,8 @@ def test_the_apps_own_boards_are_saved_without_names(store, path, fmt, own_keys)
     [row] = store.load("draft_board")
     # A new key fails this on purpose: check that it names nobody before adding it.
     assert set(row.payload) == own_keys | {
-        "format", "draft_status", "picks_made", "players", "is_mock"}
+        "format", "draft_status", "picks_made", "players", "is_mock", "your_roster_id"}
+    assert row.payload["your_roster_id"] == 1
     assert [player["player_id"] for player in row.payload["players"]] == [
         "p1", "p2", "p3", "p4", "p5"]
     text = _stored_text(path)
@@ -555,6 +587,25 @@ def test_a_newer_board_revives_a_draft_that_was_given_up(store, sleeper):
     assert store.problems() == []
 
 
+def test_times_noted_by_a_clock_that_ran_ahead_do_not_delay_a_draft(store, sleeper):
+    save_board(store, _league(), _board(), T0 - 100 * DAY)
+    sleeper.meta = httpx.ReadTimeout("slow")
+    _finish_all(store, T0 + 10 * DAY)  # the clock is ahead: a failure, then a look, then giving up
+    sleeper.meta = _draft("drafting")
+    _finish_all(store, T0 + 11 * DAY)
+    sleeper.calls.clear()
+
+    _finish_all(store, T0)
+    assert sleeper.calls == [("meta", "D1")]
+
+    _finish_all(store, T0 + 30 * DAY)
+    assert [p.status for p in store.problems()] == ["missed"]
+    sleeper.meta = _draft()
+    _finish_all(store, T0 + 6 * HOUR)
+    assert store.has("draft_picks", "D1", "sleeper", SLEEPER)
+    assert store.problems() == []
+
+
 @pytest.mark.parametrize("method", ["index", "problems"])
 def test_a_locked_file_does_not_stop_the_caller(store, sleeper, monkeypatch, caplog, method):
     save_board(store, _league(), _board(), T0)
@@ -742,6 +793,63 @@ def test_run_polls_until_stopped(store, feed):
 
     assert stop.waited == [0.5] * 3
     assert len(store.bids("D1")) == 2
+
+
+def test_a_draft_that_is_not_on_is_polled_every_ten_seconds(store, feed):
+    feed(httpx.ReadTimeout("slow"), _draft("pre_draft"), _bid("1"), httpx.ReadTimeout("slow"),
+         _bid("1", status="paused"), _bid("2"))
+    stop = Stop(waits=6)
+
+    BidWatcher(store, "D1").run(stop)
+
+    assert stop.waited == [10, 10, 1, 1, 10, 1]
+
+
+def test_the_outcome_of_each_poll_is_reported(store, feed, monkeypatch):
+    slow = httpx.ReadTimeout("slow")
+    feed(slow, _bid("1"), _bid("2"), _draft("drafting", metadata={}), _bid("3"), _bid("3"))
+    outcomes = []
+    watcher = BidWatcher(store, "D1", on_poll=outcomes.append)
+    watcher.poll_once()
+    watcher.poll_once()
+    assert outcomes == [slow, None]
+
+    full = sqlite3.OperationalError("database or disk is full")
+
+    def fail(*args, **kwargs):
+        raise full
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "add_bid", fail)
+        watcher.poll_once()
+        watcher.poll_once()  # the player was sold, so that bid is lost
+    assert outcomes == [slow, None, full]
+    watcher.poll_once()
+    watcher.poll_once()
+    assert outcomes == [slow, None, full, None, None]
+
+
+def test_auctions_tell_how_many_bids_were_saved(store):
+    def board(key, draft_id, day, **body):
+        save_board(store, _league(key, draft_id), _board(**body), T0 + day * DAY)
+
+    board(MOCK, "D1", 0)
+    for n in range(3):
+        store.add_bid("D1", player_id="p1", amount=n, offering_slot=1, nominating_slot=1,
+                      passed_slots=[], seen_at=T0 + n * MINUTE)
+    board("sleeper:L2:2026", "D2", 0)  # on, then paused
+    board("sleeper:L2:2026", "D2", 1, draft_status="paused")
+    board("sleeper:L3:2026", "D3", 0, draft_status="pre_draft")
+    board("sleeper:L4:2026", "D4", 0)  # switched before it began
+    board("sleeper:L4:2026", "D4", 1, format="snake")
+    board(ESPN, "77", 0)  # ESPN doesn't publish bids
+    store.add_bid("D9", player_id="p1", amount=1, offering_slot=1, nominating_slot=1,
+                  passed_slots=[], seen_at=T0)  # its board could not be saved
+
+    assert sorted(auctions(store), key=lambda auction: auction.draft_id) == [
+        Auction("D1", MOCK, 3, (T0 + 2 * MINUTE).isoformat()),
+        Auction("D2", "sleeper:L2:2026", 0, None),
+        Auction("D9", "", 1, T0.isoformat())]
 
 
 def test_run_returns_when_the_draft_completes_or_was_already_stopped(store, feed):

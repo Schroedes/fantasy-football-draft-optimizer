@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,8 +18,9 @@ from ffdo.domain.models import ProviderCredential, TrackedLeague
 from ffdo.ingest.draft import _as_int
 from ffdo.ingest.espn.client import BASE, EspnClient
 from ffdo.recorder import sources
-from ffdo.recorder.runner import describe, quietly
-from ffdo.recorder.store import RecordingStore
+from ffdo.recorder.runner import describe, is_recent, quietly
+from ffdo.recorder.schedule import recording_day
+from ffdo.recorder.store import Recording, RecordingStore
 
 _BOARD = "draft_board"
 _PICKS = "draft_picks"
@@ -27,6 +29,7 @@ _RETRY_AFTER = timedelta(minutes=30)
 _CHECK_EVERY = timedelta(hours=6)
 _GIVE_UP_AFTER = timedelta(days=120)
 _WARN_EVERY = 60.0  # seconds
+_POLL_IDLE = 10.0  # seconds, while an auction is not on
 
 _log = logging.getLogger(__name__)
 
@@ -42,17 +45,27 @@ def is_complete(body: dict) -> bool:
 
 
 def save_board(store: RecordingStore, league: TrackedLeague, body: dict, now: datetime) -> bool:
-    """Save the first board shown at each number of picks made."""
+    """Save the first board shown at each number of picks made, on each recording day.
+
+    The day counts because ESPN's number stays 0 for the whole draft: a look at the
+    board weeks before would otherwise be the only one kept.
+    """
     if "format" not in body or is_complete(body):
         return False
-    key = (_BOARD, f"{league.draft_id}:{body['picks_made']}", "app")
+    key = (_BOARD, f"{league.draft_id}:{recording_day(now)}:{body['picks_made']}", "app")
     if store.has(*key, league.league_key):
         return False  # most requests end here, before the costly work of saving
     # The rosters and history name teams, and the final picks hold the same facts.
     payload = {key: value for key, value in body.items() if key not in ("rosters", "history")}
     payload["players"] = [player for player in body["players"] if not player["drafted"]]
+    payload["your_roster_id"] = next(
+        (roster["roster_id"] for roster in body.get("rosters") or [] if roster.get("is_you")), None)
     return store.save(*key, payload, season=league.season, league_key=league.league_key,
                       captured_at=now)
+
+
+def _draft_id(board_slot: str) -> str:
+    return board_slot.rsplit(":", 2)[0]
 
 
 # -- final picks ------------------------------------------------------------
@@ -138,14 +151,14 @@ def _is_due(store: RecordingStore, key: tuple[str, str, str, str], is_live: bool
             now: datetime) -> bool:
     """Whether enough time has passed since the last look at this draft."""
     problem = store.problem(*key)
-    looks = [] if problem is None else [datetime.fromisoformat(problem.updated_at)]
+    looks = [None if problem is None else datetime.fromisoformat(problem.updated_at)]
     if is_live:
         wait = _RETRY_AFTER
     else:
         wait = _CHECK_EVERY
         remembered = store.cache_get(f"draft_check:{key[1]}")
-        looks += [] if remembered is None else [remembered[1]]
-    return all(now - look >= wait for look in looks)
+        looks.append(None if remembered is None else remembered[1])
+    return not any(is_recent(look, now, wait) for look in looks)
 
 
 def finish_drafts(store: RecordingStore, now: datetime, *,
@@ -165,8 +178,7 @@ def finish_drafts(store: RecordingStore, now: datetime, *,
     latest_board, saved = {}, set()
     for row in rows:  # newest first
         if row.kind == _BOARD:
-            draft_id = row.slot.rpartition(":")[0]
-            latest_board.setdefault((row.league_key, draft_id),
+            latest_board.setdefault((row.league_key, _draft_id(row.slot)),
                                     datetime.fromisoformat(row.captured_at))
         elif row.kind == _PICKS:
             saved.add((row.league_key, row.slot))
@@ -175,13 +187,16 @@ def finish_drafts(store: RecordingStore, now: datetime, *,
 
     for (league_key, draft_id), seen in latest_board.items():
         missed_at = given_up.get((league_key, draft_id))
-        if (league_key, draft_id) in saved or (missed_at is not None and missed_at > seen):
+        if (league_key, draft_id) in saved or (
+                missed_at is not None and seen < missed_at <= now):
             continue
         key = (_PICKS, draft_id, _source(league_key), league_key)
         is_live = now - seen < _LIVE_FOR
         try:
             if missed_at is not None:
-                store.clear_problem(*key)  # a newer board: the draft is on after all
+                # There is a newer board, so the draft is on after all, or the clock
+                # was ahead when it was given up.
+                store.clear_problem(*key)
             if now - seen > _GIVE_UP_AFTER:
                 store.note(*key, "missed", "no final picks within 120 days", at=now)
             elif _is_due(store, key, is_live, now):
@@ -214,17 +229,59 @@ def _bid(metadata: dict) -> dict:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class Auction:
+    """How much of one auction's bidding was saved."""
+    draft_id: str
+    league_key: str  # "" when none of its boards were saved
+    bids: int
+    last_bid: str | None
+
+
+def auctions(store: RecordingStore) -> list[Auction]:
+    """The auctions with saved bids, and those that should have some but have none."""
+    counts = store.bid_counts()
+    boards: dict[str, list[Recording]] = {}
+    for row in store.index():  # newest first
+        if row.kind == _BOARD and _source(row.league_key) == "sleeper":
+            boards.setdefault(_draft_id(row.slot), []).append(row)
+    found = [Auction(draft_id, boards[draft_id][0].league_key if draft_id in boards else "",
+                     count, last) for draft_id, (count, last) in counts.items()]
+    return found + [Auction(draft_id, rows[0].league_key, 0, None)
+                    for draft_id, rows in boards.items()
+                    if draft_id not in counts and _was_shown_live(store, rows)]
+
+
+def _was_shown_live(store: RecordingStore, boards: list[Recording]) -> bool:
+    """Whether these boards of one draft, newest first, show an auction going on."""
+    for board in boards:
+        for row in store.load(_BOARD, slot=board.slot, league_key=board.league_key):
+            if row.payload.get("format") != "auction":
+                return False
+            if row.payload.get("draft_status") == "drafting":
+                return True
+    return False
+
+
 class BidWatcher:
-    """Follows one Sleeper auction while someone has its board open."""
+    """Follows one Sleeper auction while someone has its board open.
+
+    `on_poll` gets each poll's error, or None once it went well. After a bid that
+    could not be stored, only storing another one counts as going well.
+    """
 
     def __init__(self, store: RecordingStore, draft_id: str, *, interval: float = 1.0,
                  idle_seconds: float = 120.0,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 on_poll: Callable[[Exception | None], None] = lambda error: None) -> None:
         self._store = store
         self._draft_id = draft_id
         self._interval = interval
         self._idle_seconds = idle_seconds
         self._clock = clock
+        self._on_poll = on_poll
+        self._is_on = False
+        self._lost_a_bid = False
         self._touched = clock()
         self._last: dict | None = None
         self._warned: float | None = None
@@ -243,15 +300,19 @@ class BidWatcher:
             return False
         try:
             draft = sources.draft(self._draft_id)
+            self._is_on = draft.get("status") == "drafting"
             self._record(_bid(draft.get("metadata") or {}))
         except Exception as exc:
             self._warn(exc)
+            self._on_poll(exc)
             return True
+        if not self._lost_a_bid:
+            self._on_poll(None)
         return draft.get("status") != "complete"
 
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set() and self.poll_once():
-            stop.wait(self._interval)
+            stop.wait(self._interval if self._is_on else _POLL_IDLE)
 
     def _record(self, bid: dict) -> None:
         if self._last is None:
@@ -261,7 +322,9 @@ class BidWatcher:
         # Without a nominated player there is no bid to store or to remember.
         if bid["player_id"] is None or bid == self._last:
             return
+        self._lost_a_bid = True
         self._store.add_bid(self._draft_id, **bid, seen_at=datetime.now(timezone.utc))
+        self._lost_a_bid = False
         self._last = bid
 
     def _warn(self, exc: Exception) -> None:

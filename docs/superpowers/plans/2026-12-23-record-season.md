@@ -252,7 +252,7 @@ class BidWatcher:
 
 `espn_credential` is `Callable[[], ProviderCredential | None]`.
 
-- `save_board` ignores a body without `format` or with `draft_status == "complete"`. Kind `draft_board`, slot `{draft_id}:{picks_made}`, source `app`. The payload is the body without `rosters` and `history`, with only players whose `drafted` is false.
+- `save_board` ignores a body without `format` or with `draft_status == "complete"`. Kind `draft_board`, slot `{draft_id}:{recording_day}:{picks_made}`, source `app`. The payload is the body without `rosters` and `history`, with only players whose `drafted` is false, plus `your_roster_id`.
 - `finish_draft` saves kind `draft_picks`, slot `{draft_id}`, only when the draft is complete. Sleeper and mock (source `sleeper`): `{"draft": {type, status, season, start_time, last_picked, settings, slot_to_roster_id, scoring_type}, "picks": [{pick_no, round, draft_slot, roster_id, player_id, amount, is_keeper}]}`. ESPN (source `espn`): `EspnClient` with `?view=mSettings&view=mDraftDetail` as in `get_board`, when `draftDetail.drafted`; picks `{pick_no, round, roster_id (teamId), espn_player_id, amount (bidAmount), is_keeper (keeper)}`, skipping `playerId` -1.
 - `finish_drafts` covers each draft with a `draft_board` recording and no `draft_picks`, using only the stored `league_key` (`provider:id:season`), so a mock the user has since removed is still finished. Give up after 14 days from the first board: note it "missed". A failure is noted "failed" and retried no more than every 30 minutes.
 - `BidWatcher.poll_once` reads `metadata` (`nominated_player_id, highest_offer, offering_slot, nominating_slot, passed_slots`) and calls `add_bid` only when the values changed and there is a nominated player. A failed fetch is not the end of the watch.
@@ -289,8 +289,8 @@ class BidWatcher:
 def install(app: FastAPI, leagues: Callable[[], LeagueStore], *,
             path: Path = RECORDINGS_PATH, leagues_db: Path = Path("data") / "ffdo.db",
             check_every: float = 300.0,
-            spawn: Callable[[list[str]], None] = run_child) -> Recorder
-def run_child(args: list[str]) -> None    # subprocess.run([sys.executable, "-m", "ffdo.recorder", *args], timeout=900)
+            spawn: Callable[[list[str]], bool] = run_child) -> Recorder
+def run_child(args: list[str]) -> bool    # subprocess.run([sys.executable, "-m", "ffdo.recorder", *args], timeout=900)
 class Recorder:
     running: bool
     store: RecordingStore                  # created on first use, not by install
@@ -307,8 +307,8 @@ class Recorder:
   - `board`: complete means `finish_draft`; else `save_board`, and `spawn(["draft", league_key])` on its own thread when this recording day's draft snapshot is missing, at most every 5 minutes per draft.
   - `board/live` and `board`: for a Sleeper or mock auction, start or touch one `BidWatcher` thread per draft.
   - `lineup` and `waivers`: save as kind `{page}_seen`, slot = timestamp to the microsecond, source `app`, only when it differs from the latest one for that league. Skip mock leagues.
-- `tick`: `check`; `finish_drafts`; `spawn(["run"])` if there are jobs. The loop runs `tick`, then waits `check_every` or stop; an exception never ends it.
-- `GET /recordings`: an HTML page (`Cache-Control: no-store`) with whether the recorder is running, the time of the last save, the file size, a **Download** link to `/api/recordings/export`, missed and failed items, and the last 50 recordings. Escape every value. `<link rel="stylesheet" href="/app.css">`; it must read well at 375 px. With no file yet it says "Nothing recorded yet." and creates none.
+- `tick`: `check`; `spawn(["run"])` if there are jobs; save changed league settings; `finish_drafts`. `spawn` returns whether it succeeded. A run waits for 30 minutes after a failed one, and while a board was seen in the last 10 minutes, unless a due job's window closes within an hour. The loop runs `tick`, then waits `check_every` or stop; an exception never ends it.
+- `GET /recordings`: an HTML page (`Cache-Control: no-store`) with whether the recorder is running, the time of the last save, the file size, a **Download** link to `/api/recordings/export`, missed and failed items, failures kept in memory, damaged files that were set aside, the bids saved per auction, and the last 50 recordings. Escape every value. `<link rel="stylesheet" href="/app.css">`; it must read well at 375 px. With no file yet it says "Nothing recorded yet." and creates none.
 - `GET /api/recordings/export`: builds the zip off the event loop in a temporary folder that is removed after sending; filename `ffdo-recordings-YYYY-MM-DD.zip`.
 
 - [ ] **Step 1: Write failing tests** against a small FastAPI app with fake `board`, `lineup` and `waivers` routes, and `spawn` recording its arguments:

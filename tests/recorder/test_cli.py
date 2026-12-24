@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -114,6 +115,22 @@ def test_run_saves_a_lineup_page(feeds, monkeypatch):
 
     [saved] = RecordingStore(RECORDINGS_PATH).load("lineup")
     assert (saved.source, saved.league_key, saved.payload) == ("app", league.league_key, page)
+
+
+@pytest.mark.parametrize("command", ["run", "draft"])
+def test_a_command_that_cannot_even_note_its_failures_fails(feeds, monkeypatch, command):
+    """The app sees only the exit code, so a full disk must not look like success."""
+    league = _league(f"sleeper:L1:{feeds}")
+    _track(league)
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    for method in ("save", "note", "cache_put"):
+        monkeypatch.setattr(RecordingStore, method, full)
+
+    with pytest.raises(sqlite3.OperationalError):
+        main(["run"] if command == "run" else ["draft", league.league_key])
 
 
 def test_export_writes_the_zip():

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import logging
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, StreamingResponse
@@ -21,9 +24,12 @@ from fastapi.testclient import TestClient
 from ffdo.api import app as app_mod
 from ffdo.api.store import LeagueStore
 from ffdo.domain.models import ProviderCredential
-from ffdo.recorder import install, sources, web
+from ffdo.recorder import install, page, sources, web
 from ffdo.recorder.advice import fetch_pages
-from ffdo.recorder.runner import snapshot_for_draft
+from ffdo.recorder.drafts import save_board
+from ffdo.recorder.runner import Job, snapshot_for_draft
+from ffdo.recorder.schedule import Slot
+from ffdo.recorder.settings import save_league_settings
 from ffdo.recorder.store import RecordingStore
 
 from .test_runner import _league
@@ -59,6 +65,13 @@ def _nothing_due(monkeypatch):
     """The loop of a served app does nothing here; tests of the loop patch this again."""
     monkeypatch.setattr(web, "check", lambda *args: [])
     monkeypatch.setattr(web, "finish_drafts", lambda *args, **kwargs: None)
+    monkeypatch.setattr(web, "save_league_settings", lambda *args: None)
+
+
+def _job(closes_in=timedelta(hours=8)):
+    """A recording that is due at T0, until `closes_in` from then."""
+    slot = Slot("evening", "evening:2026-08-25", T0, T0 + closes_in, 2026, 1)
+    return Job("waivers", slot, "app", SLEEPER)
 
 
 @pytest.fixture
@@ -124,8 +137,13 @@ class Served:
     def __init__(self, leagues, pages, **options):
         self.spawned = []
         self.app = _fake_app(pages)
+
+        def spawn(args):
+            self.spawned.append(args)
+            return True
+
         self.recorder = install(self.app, lambda: leagues,
-                                **{"spawn": self.spawned.append, "check_every": 3600.0, **options})
+                                **{"spawn": spawn, "check_every": 3600.0, **options})
         self.client = TestClient(self.app)
 
     def __enter__(self):
@@ -162,7 +180,8 @@ def watchers(monkeypatch):
     class FakeWatcher:
         made = []
 
-        def __init__(self, store, draft_id):
+        def __init__(self, store, draft_id, *, on_poll):
+            self.on_poll = on_poll
             self.draft_id, self.touches, self.end = draft_id, 0, threading.Event()
             self.made.append(self)
 
@@ -310,6 +329,7 @@ def test_board_is_recorded_and_asks_for_a_draft_day_snapshot_once(
         asked.append(args)
         if is_working:
             snapshot_for_draft(RecordingStore(RECORDINGS), leagues.get(args[1]), clock.now)
+        return True
 
     with Served(leagues, pages, spawn=spawn) as served:
         served.get(SLEEPER, "board")
@@ -330,9 +350,20 @@ def test_board_is_recorded_and_asks_for_a_draft_day_snapshot_once(
         served.get(SLEEPER, "board")
         assert len(asked) == 3
 
-    [board] = RecordingStore(RECORDINGS).load("draft_board")
-    assert (board.slot, board.league_key, board.captured_at) == (
-        "D1:0", SLEEPER, T0.isoformat())
+    boards = RecordingStore(RECORDINGS).load("draft_board", league_key=SLEEPER)
+    assert [(board.slot, board.captured_at) for board in boards] == [
+        ("D1:2026-08-24:0", T0.isoformat()),
+        ("D1:2026-08-25:0", (T0 + 15 * MINUTE + DAY).isoformat())]
+
+
+def test_a_snapshot_is_asked_for_again_after_the_clock_ran_ahead(
+        leagues, pages, clock, watchers):
+    clock.now = T0 + 30 * DAY
+    with Served(leagues, pages) as served:
+        served.get(SLEEPER, "board")
+        clock.now = T0
+        served.get(SLEEPER, "board")
+        assert served.spawned == [["draft", SLEEPER]] * 2
 
 
 def test_a_slow_snapshot_is_not_started_again(leagues, pages, clock, watchers):
@@ -340,7 +371,7 @@ def test_a_slow_snapshot_is_not_started_again(leagues, pages, clock, watchers):
 
     def spawn(args):
         asked.append(args)
-        release.wait(5)
+        return release.wait(5)
 
     with Served(leagues, pages, spawn=spawn) as served:
         for _ in range(3):
@@ -537,7 +568,10 @@ def test_a_lasting_failure_is_logged_once_a_minute(served, caplog, monkeypatch, 
 # -- the loop ---------------------------------------------------------------
 
 def test_tick_spawns_only_when_something_is_due(idle, leagues, clock, monkeypatch):
-    seen, jobs = [], []
+    seen, jobs, order = [], [], []
+    monkeypatch.setattr(web, "save_league_settings", lambda *args: order.append("settings"))
+    monkeypatch.setattr(web, "finish_drafts", lambda *args, **kwargs: order.append("drafts"))
+    monkeypatch.setattr(idle.recorder, "_spawn", lambda args: order.append(args) or True)
 
     def check(store, tracked, now):
         seen.append((store, [league.league_key for league in tracked], now))
@@ -545,11 +579,12 @@ def test_tick_spawns_only_when_something_is_due(idle, leagues, clock, monkeypatc
 
     monkeypatch.setattr(web, "check", check)
     idle.recorder.tick()
-    assert idle.spawned == []
+    assert order == ["settings", "drafts"]
 
-    jobs.append("a job")
+    order.clear()
+    jobs.append(_job())
     idle.recorder.tick()
-    assert idle.spawned == [["run"]]
+    assert order == [["run"], "settings", "drafts"]  # a kickoff can't wait for the others
     assert seen[0] == (idle.recorder.store, [lg.league_key for lg in leagues.list()], T0)
 
 
@@ -559,18 +594,19 @@ def _fail(*args, **kwargs):
 
 def test_each_step_of_a_tick_stands_alone(idle, monkeypatch, caplog):
     finished = []
+    monkeypatch.setattr(web, "save_league_settings", _fail)
     monkeypatch.setattr(web, "finish_drafts", lambda *args, **kwargs: finished.append(args))
     monkeypatch.setattr(web, "check", _fail)
     idle.recorder.tick()
     # Something may be due, and the run looks for itself.
     assert len(finished) == 1 and idle.spawned == [["run"]]
 
-    monkeypatch.setattr(web, "check", lambda *args: ["a job"])
-    monkeypatch.setattr(web, "finish_drafts", _fail)
-    idle.recorder.tick()
-    assert idle.spawned == [["run"]] * 2
-
+    monkeypatch.setattr(web, "check", lambda *args: [_job()])
     monkeypatch.setattr(idle.recorder, "_spawn", _fail)
+    idle.recorder.tick()
+    assert len(finished) == 2
+
+    monkeypatch.setattr(web, "finish_drafts", _fail)
     idle.recorder.tick()
     assert "RuntimeError" in caplog.text and "secret" not in caplog.text
 
@@ -590,14 +626,120 @@ def test_loop_survives_a_failing_tick(leagues, pages, monkeypatch):
         assert enough.wait(5)
 
 
+def test_a_failed_run_is_not_repeated_for_half_an_hour_unless_time_runs_out(
+        idle, clock, monkeypatch):
+    jobs, results = [_job()], [False, True, False]
+    monkeypatch.setattr(web, "check", lambda *args: jobs)
+    ran = []
+
+    def spawn(args):
+        ran.append(clock.now - T0)
+        return results.pop(0) if results else True
+
+    monkeypatch.setattr(idle.recorder, "_spawn", spawn)
+
+    def tick(minutes):
+        clock.now = T0 + minutes * MINUTE
+        idle.recorder.tick()
+
+    tick(0)
+    jobs.append(_job(closes_in=70 * MINUTE))
+    tick(9)
+    assert ran == [0 * MINUTE]
+    tick(10)  # an hour before it closes
+    assert ran[1:] == [10 * MINUTE]
+    jobs.pop()
+    tick(11)  # that one went well, so there is nothing to wait for
+    assert ran[2:] == [11 * MINUTE]
+    tick(40)
+    assert len(ran) == 3
+    tick(41)
+    assert ran[3:] == [41 * MINUTE]
+
+
+def test_a_run_that_cannot_be_started_waits_as_well(idle, clock, monkeypatch):
+    monkeypatch.setattr(web, "check", lambda *args: [_job()])
+    tried = []
+
+    def spawn(args):
+        tried.append(args)
+        raise OSError("no memory")
+
+    monkeypatch.setattr(idle.recorder, "_spawn", spawn)
+    idle.recorder.tick()
+    clock.now += 5 * MINUTE
+    idle.recorder.tick()
+
+    assert len(tried) == 1
+
+
+@pytest.mark.parametrize("name", ["board", "board/live"])
+def test_no_run_starts_during_a_draft_unless_time_runs_out(
+        served, clock, monkeypatch, watchers, name):
+    jobs = [_job()]
+    monkeypatch.setattr(web, "check", lambda *args: jobs)
+    served.get(SLEEPER, name)
+
+    def runs(minutes):
+        clock.now = T0 + minutes * MINUTE
+        served.spawned.clear()
+        served.recorder.tick()
+        return served.spawned == [["run"]]
+
+    # The draft-day snapshot is not held back.
+    assert served.spawned == ([["draft", SLEEPER]] if name == "board" else [])
+    assert not runs(9)
+    jobs.append(_job(closes_in=69 * MINUTE))
+    assert runs(9)
+    jobs.pop()
+    assert runs(10)
+
+    monkeypatch.setattr(web, "check", _fail)  # nothing is known to be urgent
+    assert not runs(9)
+
+
+def test_opening_a_finished_draft_holds_nothing_back(served, pages, monkeypatch):
+    monkeypatch.setattr(web, "check", lambda *args: [_job()])
+    monkeypatch.setattr(web, "finish_draft", lambda *args, **kwargs: None)
+    pages.board = {"draft_status": "complete", "is_mock": False}
+    served.get(SLEEPER, "board")
+    served.get(DONE, "board/live")
+
+    served.recorder.tick()
+
+    assert served.spawned == [["run"]]
+
+
+def test_league_settings_are_saved_when_they_change(idle, leagues, clock, monkeypatch):
+    monkeypatch.setattr(web, "save_league_settings", save_league_settings)
+    idle.recorder.tick()
+    clock.now += 5 * MINUTE
+    leagues.upsert(_league(SLEEPER, draft_status="complete", name="Renamed"))
+    idle.recorder.tick()
+    assert len(idle.recorder.store.load("league_settings")) == 5  # mocks included
+
+    clock.now += 5 * MINUTE
+    leagues.upsert(_league(SLEEPER, scoring_settings={"rec": 1.0}))
+    idle.recorder.tick()
+
+    first, second = idle.recorder.store.load("league_settings", league_key=SLEEPER)
+    assert (first.source, first.season, first.captured_at) == ("app", 2026, T0.isoformat())
+    assert first.payload == {
+        "league_key": SLEEPER, "provider": "sleeper", "season": 2026, "format": "redraft",
+        "format_override": None, "draft_type": "auction", "draft_id": "D1", "num_teams": 12,
+        "budget": 200, "rounds": 13, "roster_positions": ["QB", "RB", "BN"],
+        "scoring_settings": {"rec": 0.5}, "roster_id": 3, "is_mock": False}
+    assert second.payload == first.payload | {"scoring_settings": {"rec": 1.0}}
+
+
 def test_stopping_does_not_wait_for_a_slow_run(leagues, pages, monkeypatch):
     monkeypatch.setattr(web, "_STOP_WITHIN", 0.05)
-    monkeypatch.setattr(web, "check", lambda *args: ["a job"])
+    monkeypatch.setattr(web, "check", lambda *args: [_job()])
     entered, release = threading.Event(), threading.Event()
 
     def spawn(args):
         entered.set()
-        release.wait(5)
+        return release.wait(5)
 
     try:
         with Served(leagues, pages, spawn=spawn) as served:
@@ -611,13 +753,19 @@ def test_stopping_does_not_wait_for_a_slow_run(leagues, pages, monkeypatch):
         release.set()
 
 
-def test_no_run_is_started_once_stopped(idle, monkeypatch):
-    monkeypatch.setattr(web, "check", lambda *args: ["a job"])
-    monkeypatch.setattr(web, "finish_drafts", lambda *args, **kwargs: idle.recorder.stop())
+def test_a_tick_ends_once_stopped(idle, monkeypatch):
+    later = []
+    monkeypatch.setattr(web, "save_league_settings", lambda *args: later.append(args))
+    monkeypatch.setattr(web, "finish_drafts", lambda *args, **kwargs: later.append(args))
 
+    def check(*args):
+        idle.recorder.stop()
+        return [_job()]
+
+    monkeypatch.setattr(web, "check", check)
     idle.recorder.tick()
 
-    assert idle.spawned == []
+    assert idle.spawned == [] and later == []
 
 
 def test_run_child_logs_only_how_it_ended(monkeypatch, caplog):
@@ -631,7 +779,7 @@ def test_run_child_logs_only_how_it_ended(monkeypatch, caplog):
         return subprocess.CompletedProcess(command, ending)
 
     monkeypatch.setattr(subprocess, "run", run)
-    web.run_child(["run"])
+    assert web.run_child(["run"]) is True
     [(command, options)] = calls
     assert command == [sys.executable, "-m", "ffdo.recorder", "run"]
     assert options["timeout"] == 900
@@ -640,9 +788,9 @@ def test_run_child_logs_only_how_it_ended(monkeypatch, caplog):
     assert caplog.records == []
 
     ending = 3
-    web.run_child(["draft", "secret"])
+    assert web.run_child(["draft", "secret"]) is False
     ending = None
-    web.run_child(["draft", "secret"])
+    assert web.run_child(["draft", "secret"]) is False
     first, second = [record.getMessage() for record in caplog.records]
     assert "exit code 3" in first and "15 minutes" in second
     assert "secret" not in caplog.text
@@ -692,24 +840,26 @@ def test_page_names_occasions_and_leagues_in_plain_words(idle):
         ("waivers", "evening:2026-12-23", "espn:gone:2025"),
         ("season_projections", "season:2026-08-20", ""),
         ("season_projections", "draft:D1:2026-08-25", ""),
-        ("draft_board", "D2:12", "sleeper-mock:gone:2026"),
-        ("draft_board", "D1:1", SLEEPER),
+        ("draft_board", "D2:2026-08-21:12", "sleeper-mock:gone:2026"),
+        ("draft_board", "D1:2026-08-24:1", SLEEPER),
+        ("league_settings", "2026-08-25T01:00:00.000003+00:00", SLEEPER),
         ("lineup_seen", "2026-08-25T01:00:00.000002+00:00", SLEEPER),
         ("draft_picks", "D987", SLEEPER),
         ("weekly_projections", "weekly:2026:wx:fri", ""),
         ("waivers", "evening:2026-99-99", "odd-key"),
     ):
-        store.save(kind, slot, "app", {}, league_key=league_key)
+        store.save(kind, slot, "app", {"format": "snake"}, league_key=league_key)
     store.note("kickoffs", "kickoffs:2026:w07", "espn", "", "failed", "no kickoff times yet")
 
     page = idle.client.get("/recordings").text
 
     for words in ("Week 16, Friday", "Week 16, before the Dec 27 18:00 UTC games", "Dec 23",
-                  "Aug 20", "Draft day, Aug 25", "after 12 picks", "after 1 pick ", "Week 7",
+                  "Aug 20", "Draft day, Aug 25", "Aug 21, after 12 picks", "Aug 24, after 1 pick ",
+                  "Week 7", "League settings",
                   "Test League", "ESPN 2025", "Sleeper mock draft 2026",
                   "weekly:2026:wx:fri", "evening:2026-99-99", "odd-key"):
         assert words in page
-    for raw in ("w16", "season:", "draft:", "D2:12", "D987", "2026-08-25T", "kickoffs:", SLEEPER):
+    for raw in ("w16", "season:", "draft:", "D2:", "D987", "2026-08-25T", "kickoffs:", SLEEPER):
         assert raw not in page
 
 
@@ -768,6 +918,170 @@ def test_page_when_the_file_cannot_be_read(idle, monkeypatch):
 
     assert page.status_code == 200
     assert "can't be read" in page.text and "Nothing recorded yet." not in page.text
+
+
+def _failures(client):
+    """The page's list of what went wrong, as text, or "" when there is none."""
+    text = client.get("/recordings").text
+    return text.partition("<h2>Went wrong</h2>")[2].partition("</ul>")[0]
+
+
+def _full(*args, **kwargs):
+    error = sqlite3.OperationalError("database or disk is full, secret")
+    error.sqlite_errorcode = sqlite3.SQLITE_FULL
+    raise error
+
+
+@pytest.mark.parametrize("name, title", [
+    ("board", "Draft advice"), ("lineup", "Lineup page you opened"),
+    ("waivers", "Waiver page you opened")])
+def test_page_shows_a_page_that_was_not_saved_until_one_is(
+        served, pages, clock, monkeypatch, watchers, name, title):
+    with monkeypatch.context() as patched:
+        patched.setattr(served.recorder.store, "save", _full)
+        served.get(SLEEPER, name)
+    clock.now += 14 * DAY
+    shown = _failures(served.client)
+    for words in (title, "The device has no free space left", "Test League",
+                  "2026-08-25 01:00 UTC"):
+        assert words in shown
+    assert "secret" not in shown
+
+    served.get(ESPN, name)
+    assert _failures(served.client) != ""  # another league's page brings nothing back
+    served.get(SLEEPER, name)
+    assert _failures(served.client) == ""
+
+
+def test_a_failure_is_shown_for_fourteen_days(served, clock, monkeypatch):
+    monkeypatch.setattr(served.recorder.store, "save", _full)
+    served.get(SLEEPER, "lineup")
+    clock.now += 14 * DAY + MINUTE
+
+    assert _failures(served.client) == ""
+
+
+def test_page_shows_failures_when_the_recordings_cannot_be_read_or_do_not_exist(served):
+    assert "Nothing recorded yet." in served.client.get("/recordings").text
+    served.recorder.failed("A reason", "run")
+    assert "A reason" in _failures(served.client)
+
+    served.recorder.store = BrokenStore()
+    RECORDINGS.touch()
+    assert "can't be read" in served.client.get("/recordings").text
+    assert "A reason" in _failures(served.client)
+
+
+def test_page_shows_skipped_pages_until_the_same_page_gets_through(idle, monkeypatch):
+    monkeypatch.setattr(web, "_MAX_QUEUED", 10)
+    monkeypatch.setattr(web, "_MAX_BODY", 20)
+    idle.recorder.observe(SLEEPER, "lineup", b"12345678901")
+    assert "Too much was waiting" in _failures(idle.client)
+    idle.recorder.observe(SLEEPER, "waivers", b"1")
+    assert _failures(idle.client).count("<li>") == 1
+    idle.recorder.observe(SLEEPER, "lineup", b"1")
+    assert _failures(idle.client) == ""
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"1" * 21})
+
+    idle.recorder.running = True
+    _call(web._Middleware(app, idle.recorder))
+    shown = _failures(idle.client)
+    assert "Lineup page you opened" in shown and "too large" in shown
+
+
+def test_page_shows_a_failing_bid_watch_until_it_works(served, watchers):
+    served.get(SLEEPER, "board/live")
+    watchers[0].on_poll(httpx.ReadTimeout("https://example.test/secret"))
+    shown = _failures(served.client)
+    for words in ("Auction bids", "Sleeper did not answer in time", "Test League"):
+        assert words in shown
+
+    watchers[0].on_poll(None)
+    assert _failures(served.client) == ""
+
+
+def test_page_shows_a_run_that_failed_until_one_works(idle, clock, monkeypatch):
+    monkeypatch.setattr(web, "check", lambda *args: [_job(closes_in=30 * MINUTE)])
+    results = [False, True]
+    monkeypatch.setattr(idle.recorder, "_spawn", lambda args: results.pop(0))
+
+    idle.recorder.tick()
+    shown = _failures(idle.client)
+    assert "Scheduled recordings" in shown and "stopped early or took too long" in shown
+
+    idle.recorder.tick()
+    assert _failures(idle.client) == ""
+
+
+def test_page_shows_a_failed_draft_day_snapshot(leagues, pages, clock, watchers):
+    results = [False, True]
+    with Served(leagues, pages, spawn=lambda args: results.pop(0)) as served:
+        served.get(SLEEPER, "board")
+        assert "Draft-day projections" in _failures(served.client)
+        clock.now += 6 * MINUTE
+        served.get(SLEEPER, "board")
+        assert _failures(served.client) == ""
+
+
+def test_page_shows_a_failing_check_and_failing_settings_until_they_work(idle, monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setattr(web, "check", _fail)
+        patched.setattr(web, "save_league_settings", _fail)
+        idle.recorder.tick()
+    shown = _failures(idle.client)
+    assert "Looking up what is due" in shown and "League settings" in shown
+    assert "secret" not in shown
+
+    idle.recorder.tick()
+    assert _failures(idle.client) == ""
+
+
+def test_the_words_for_a_failure_name_the_cause():
+    locked = sqlite3.OperationalError()
+    locked.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    for error, words in (
+        (OSError(errno.ENOSPC, "secret"), "The device has no free space left"),
+        (locked, "The recordings file was busy"),
+        (sqlite3.OperationalError("secret"), "The recordings file could not be read or written"),
+        (KeyError("secret"), "Something went wrong (KeyError)"),
+    ):
+        assert page.explain(error) == words
+
+
+def test_page_names_damaged_files_that_were_set_aside(idle):
+    assert "damaged" not in idle.client.get("/recordings").text
+    RECORDINGS.parent.mkdir(exist_ok=True)
+    aside = RECORDINGS.with_name("recordings.corrupt-20260901T000000.sqlite")
+    aside.touch()
+
+    text = idle.client.get("/recordings").text
+
+    assert "damaged" in text and "season so far" in text and aside.name in text
+    assert str(RECORDINGS.parent.resolve()) not in text
+
+
+def test_page_tells_how_much_of_each_auction_was_saved(idle, leagues):
+    store = idle.recorder.store
+    for key, draft_id in ((SLEEPER, "D1"), (MOCK, "D2")):
+        save_board(store, leagues.get(key),
+                   {**Pages().board, "picks_made": 1}, T0)
+    for minute in range(2):
+        store.add_bid("D1", player_id="p1", amount=1, offering_slot=1, nominating_slot=1,
+                      passed_slots=[], seen_at=T0 + minute * MINUTE)
+    store.add_bid("D9", player_id="p1", amount=1, offering_slot=1, nominating_slot=1,
+                  passed_slots=[], seen_at=T0)
+
+    text = idle.client.get("/recordings").text
+    shown = text.partition("<h2>Auction bids</h2>")[2].partition("</ul>")[0]
+
+    rows = shown.split("<li>")[1:]
+    assert len(rows) == 3
+    assert "No bids were saved, although the board was open" in rows[0]
+    assert "2 bids saved" in rows[1] and "last one 2026-08-25 01:01 UTC" in rows[1]
+    assert "Draft D9" in rows[2] and "1 bid saved" in rows[2]
 
 
 @pytest.fixture

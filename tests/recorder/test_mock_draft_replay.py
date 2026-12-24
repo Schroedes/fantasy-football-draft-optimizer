@@ -22,7 +22,7 @@ from ffdo.domain.models import ProviderCredential
 from ffdo.ingest import snapshot
 from ffdo.recorder import __main__ as cli
 from ffdo.recorder import sources, web
-from ffdo.recorder.drafts import BidWatcher
+from ffdo.recorder.drafts import BidWatcher, auctions
 from ffdo.recorder.store import RecordingStore
 
 from .test_drafts import _stored_text
@@ -43,7 +43,7 @@ IDENTITIES = [*USER_IDS, *TEAM_NAMES, LEAGUE_NAME, USERNAME, ESPN_S2, SWID, SWID
 
 # Everything a board holds. If the app adds a field, a test below fails: check that
 # the field names no user, team or league, then add it here, or drop it in save_board.
-_NOT_SAVED = {"rosters", "history"}
+_NOT_SAVED = {"rosters", "history"}  # but for which of the rosters is yours
 _EITHER_BOARD = {"format", "draft_status", "picks_made", "players", "is_mock"}
 SNAKE_BOARD = _EITHER_BOARD | {"cost_of_waiting", "snake_plan"}
 AUCTION_BOARD = _EITHER_BOARD | {"live_nomination", "inflation", "budget", "optimal_plan"}
@@ -146,6 +146,8 @@ def start(real_app, players, projections, monkeypatch):
         clock = SimpleNamespace(now=T0)
         monkeypatch.setattr(web, "_now", lambda: clock.now)
         monkeypatch.setattr(cli, "_now", lambda: clock.now)
+        # The scheduled recordings of that day are not what is replayed here.
+        monkeypatch.setattr(web, "check", lambda *args: [])
 
         for provider in ("sleeper", "espn"):
             app_mod._STORE.put_credential(ProviderCredential(
@@ -158,8 +160,12 @@ def start(real_app, players, projections, monkeypatch):
 
         # The recorder's child process, without the process.
         commands = []
-        recorder = web.install(real_app, lambda: app_mod._STORE, check_every=3600.0,
-                               spawn=lambda args: commands.append((args, cli.main(args))))
+
+        def spawn(args):
+            commands.append((args, cli.main(args)))
+            return commands[-1][1] == 0
+
+        recorder = web.install(real_app, lambda: app_mod._STORE, check_every=3600.0, spawn=spawn)
         return SimpleNamespace(draft=draft, clock=clock, recorder=recorder, commands=commands,
                                client=TestClient(real_app))
 
@@ -209,13 +215,18 @@ def _check_boards(store, shown, keys):
     """The advice shown at each number of picks made is there, for the players still left."""
     assert [set(board) for board in shown] == [keys | _NOT_SAVED] * len(shown)
     saved = store.load("draft_board", league_key=KEY)
-    assert [row.slot for row in saved] == [f"{DRAFT_ID}:{n}" for n in range(len(shown))]
+    assert [row.slot for row in saved] == [
+        f"{DRAFT_ID}:2026-08-24:{n}" for n in range(len(shown))]
     for made, (row, board) in enumerate(zip(saved, shown, strict=True)):
-        assert set(row.payload) == keys
+        assert set(row.payload) == keys | {"your_roster_id"}
+        assert row.payload["players"]
+        assert max(player["vor"] for player in row.payload["players"]) > 0
         assert row.captured_at.startswith("2026-08-25T01:")
         drafted = {player["player_id"] for player in board["players"] if player["drafted"]}
         assert len(drafted) == made
+        yours = [roster["roster_id"] for roster in board["rosters"] if roster["is_you"]]
         assert row.payload == {key: board[key] for key in keys} | {
+            "your_roster_id": yours[0] if yours else None,
             "players": [p for p in board["players"] if p["player_id"] not in drafted]}
 
 
@@ -231,11 +242,20 @@ def _check_picks(store, expected):
     assert row.payload["draft"]["scoring_type"] == "half_ppr"
 
 
+def _check_settings(store, draft_type):
+    """What was drafted for is there, without the names stored next to it."""
+    [row] = store.load("league_settings", league_key=KEY)
+    assert (row.payload["draft_type"], row.payload["num_teams"], row.payload["is_mock"]) == (
+        draft_type, 4, True)
+    assert row.payload["scoring_settings"] == {"rec": 0.5}
+
+
 def _check_nothing_failed(replay, store, caplog):
+    assert replay.recorder.failures == {}
     assert [r.getMessage() for r in caplog.records if r.name.startswith("ffdo.recorder")] == []
     assert store.problems() == []
     # The snapshot was asked for once, however many boards were opened.
-    assert [ran for ran in replay.commands if ran[0][0] == "draft"] == [(["draft", KEY], 0)]
+    assert replay.commands == [(["draft", KEY], 0)]
 
 
 def test_mock_draft_day_can_be_read_back(start, by_adp, tmp_path, caplog):
@@ -247,6 +267,7 @@ def test_mock_draft_day_can_be_read_back(start, by_adp, tmp_path, caplog):
 
     shown = []
     with replay.client:
+        _wait_until(lambda: replay.recorder.store.load("league_settings"))
         for player_id, slot in zip(by_adp, order):
             shown.append(_open(replay, "board"))
             assert _open(replay, "board/live")["picks_made"] == len(draft.picks)
@@ -268,7 +289,13 @@ def test_mock_draft_day_can_be_read_back(start, by_adp, tmp_path, caplog):
             ] == [[number for number in yours if number > made] for made in range(1, 16)]
     _check_picks(store, [(n // 4 + 1, slot, by_adp[n], None)
                          for n, slot in enumerate(order)])
+    # The way the README says to find your own picks.
+    assert [board["your_roster_id"] for board in advice] == [None] + [1] * 15
+    [result] = [row.payload for row in store.load("draft_picks")]
+    assert [pick["pick_no"] for pick in result["picks"] if result["draft"]["slot_to_roster_id"][
+        str(pick["draft_slot"])] == advice[-1]["your_roster_id"]] == yours
     assert store.bids() == []
+    _check_settings(store, "snake")
     _check_nothing_failed(replay, store, caplog)
 
 
@@ -294,6 +321,7 @@ def test_mock_auction_bids_can_be_read_back(start, by_adp, tmp_path, monkeypatch
 
     shown, bids, picks = [], [], []
     with replay.client:
+        _wait_until(lambda: replay.recorder.store.load("league_settings"))
         for player_id, (nominating, offers) in zip(by_adp, lots):
             shown.append(_open(replay, "board"))
             for amount, bidder, passed in offers:
@@ -322,6 +350,9 @@ def test_mock_auction_bids_can_be_read_back(start, by_adp, tmp_path, monkeypatch
             for row in store.bids(DRAFT_ID)] == bids
     _check_projections(store)
     _check_boards(store, shown, AUCTION_BOARD)
-    assert all(row.payload["optimal_plan"] for row in store.load("draft_board"))
+    assert all(row.payload["optimal_plan"]["slots"] for row in store.load("draft_board"))
     _check_picks(store, picks)
+    _check_settings(store, "auction")
+    [auction] = auctions(store)
+    assert (auction.league_key, auction.bids) == (KEY, len(bids))
     _check_nothing_failed(replay, store, caplog)

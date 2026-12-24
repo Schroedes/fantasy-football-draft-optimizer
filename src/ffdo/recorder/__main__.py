@@ -23,12 +23,21 @@ def _leagues_path() -> Path:
     return Path("data") / "ffdo.db"
 
 
+def _check_disk(store: RecordingStore) -> None:
+    """Fail if nothing can be saved, as on a full disk.
+
+    What went wrong could not be noted then either, so the exit code has to tell.
+    """
+    store.cache_put("last_command", True)
+
+
 def _run() -> int:
     store = RecordingStore(RECORDINGS_PATH)
     leagues = LeagueStore(_leagues_path()).list()
     jobs = runner.check(store, leagues, _now())
     saved = runner.run(store, leagues, jobs, advise=fetch_pages, now=_now)
     print(f"{len(jobs)} recordings due, {saved} saved")
+    _check_disk(store)
     return 0
 
 
@@ -37,8 +46,10 @@ def _draft(league_key: str) -> int:
     if league is None:
         print(f"No tracked league {league_key}", file=sys.stderr)
         return 2
-    saved = runner.snapshot_for_draft(RecordingStore(RECORDINGS_PATH), league, _now())
+    store = RecordingStore(RECORDINGS_PATH)
+    saved = runner.snapshot_for_draft(store, league, _now())
     print(f"{saved} saved")
+    _check_disk(store)
     return 0
 
 
