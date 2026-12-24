@@ -31,7 +31,7 @@ def _run(rows, roster, free, starters, *, slots=("RB",), bench=2, locked=(), rep
 
 
 STARTER_AND_BACKUP = {
-    "starter": ("RB", "SEA", 12.0, "Questionable", 20.0),
+    "starter": ("RB", "SEA", 24.0, "Questionable", 20.0),
     "bench": ("RB", "MIA", 6.0, None, 1.0),
     "worst": ("WR", "NYJ", 5.0, None, -9.0),
     "backup": ("RB", "SEA", 7.0, None, -5.0),
@@ -47,8 +47,8 @@ def test_the_backup_to_a_questionable_starter_is_worth_adding():
     assert (backup.player_id, backup.if_sits_id) == ("backup", "starter")
     assert backup.drop_player_id == "worst"
     assert backup.chance == pytest.approx(RB_SITS)
-    assert backup.points == pytest.approx(7.0 + RB_SHARE * 12.0)
-    assert backup.gain_if_sits == pytest.approx(7.0 + RB_SHARE * 12.0 - 6.0)
+    assert backup.points == pytest.approx(7.0 + RB_SHARE * 24.0)
+    assert backup.gain_if_sits == pytest.approx(7.0 + RB_SHARE * 24.0 - 6.0)
     assert backup.expected_gain == pytest.approx(RB_SITS * backup.gain_if_sits)
 
 
@@ -56,11 +56,11 @@ def test_the_starter_may_be_on_another_team():
     rows = {**STARTER_AND_BACKUP, "bench": ("RB", "MIA", 8.0, None, 1.0)}
     [backup] = _run(rows, ["bench", "worst"], ["backup"], ["bench"], bench=1).adds
     assert backup.if_sits_id == "starter"
-    assert backup.gain_if_sits == pytest.approx(7.0 + RB_SHARE * 12.0 - 8.0)
+    assert backup.gain_if_sits == pytest.approx(7.0 + RB_SHARE * 24.0 - 8.0)
 
 
 def test_nobody_is_listed_when_everyone_is_healthy():
-    rows = {**STARTER_AND_BACKUP, "starter": ("RB", "SEA", 12.0, None, 20.0)}
+    rows = {**STARTER_AND_BACKUP, "starter": ("RB", "SEA", 24.0, None, 20.0)}
     found = _run(rows, ["starter", "bench", "worst"], ["backup", "other"], ["starter"])
     assert found.adds == found.holds == ()
 
@@ -114,15 +114,26 @@ def test_many_questionable_players_are_still_weighed_quickly():
 
 
 def test_a_free_agent_who_beats_your_starter_needs_no_injury():
-    rows = {"mine": ("QB", "DAL", 18.0, None, 5.0), "worst": ("WR", "NYJ", 5.0, None, -9.0),
-            "best": ("QB", "LV", 21.0, None, 0.0), "next": ("QB", "LAC", 20.0, None, 0.0),
-            "close": ("QB", "DET", 18.5, None, 0.0)}
+    rows = {"mine": ("TE", "DAL", 18.0, None, 5.0), "worst": ("WR", "NYJ", 5.0, None, -9.0),
+            "best": ("TE", "LV", 21.0, None, 0.0), "next": ("TE", "LAC", 20.0, None, 0.0),
+            "close": ("TE", "DET", 18.5, None, 0.0)}
     found = _run(rows, ["mine", "worst"], ["next", "best", "close"], ["mine"],
-                 slots=("QB",), bench=1)
+                 slots=("TE",), bench=1)
     [best] = found.adds   # the next best would only start instead of him
     assert (best.player_id, best.drop_player_id, best.if_sits_id) == ("best", "worst", None)
     assert best.gain_if_sits == best.expected_gain == pytest.approx(3.0)
     assert found.checked == 3
+
+
+def test_a_quarterback_must_fill_a_hole_not_replace_one():
+    """In the replay, those who projected higher than the starter added nothing."""
+    rows = {"mine": ("QB", "DAL", 18.0, None, 5.0), "worst": ("WR", "NYJ", 5.0, None, -9.0),
+            "free": ("QB", "LV", 22.0, None, 0.0)}
+    def _adds(rows):
+        return [u.player_id for u in _run(
+            rows, ["mine", "worst"], ["free"], ["mine"], slots=("QB",), bench=1).adds]
+    assert _adds(rows) == []
+    assert _adds({**rows, "mine": ("QB", "DAL", None, "Out", 5.0)}) == ["free"]
 
 
 def test_a_better_defense_replaces_yours():
@@ -133,13 +144,13 @@ def test_a_better_defense_replaces_yours():
 
 
 def test_your_starters_free_backup_is_shown_even_if_he_would_not_play():
-    rows = {**STARTER_AND_BACKUP, "bench": ("RB", "MIA", 11.5, None, 1.0)}
+    rows = {**STARTER_AND_BACKUP, "bench": ("RB", "MIA", 15.5, None, 1.0)}
     found = _run(rows, ["starter", "bench", "worst"], ["backup"], ["starter"])
     assert found.adds == ()
     [backup] = found.backups
     assert (backup.player_id, backup.if_sits_id, backup.behind_id) == (
         "backup", "starter", "bench")
-    assert backup.points == pytest.approx(7.0 + RB_SHARE * 12.0)
+    assert backup.points == pytest.approx(7.0 + RB_SHARE * 24.0)
     assert backup.gain == 0.0
 
 
@@ -191,3 +202,37 @@ def test_reports_reach_the_players_they_are_about():
     found = _run(STARTER_AND_BACKUP, ["starter", "bench", "worst"], ["backup"], ["starter"],
                  reports={"starter": PracticeReport("none", "Questionable")})
     assert found.adds[0].chance == pytest.approx(0.45)
+
+
+def test_a_pickup_must_add_a_point_on_average():
+    rows = {**STARTER_AND_BACKUP, "bench": ("RB", "MIA", 11.0, None, 1.0)}
+    found = _run(rows, ["starter", "bench", "worst"], ["backup"], ["starter"])
+    assert found.adds == ()   # 3.9 points at 22%
+    assert [b.player_id for b in found.backups] == ["backup"]
+
+
+def test_the_free_backup_to_a_questionable_bench_player_is_shown_if_he_would_play():
+    rows = {"star": ("RB", "ATL", 16.0, None, 9.0), "starter": ("RB", "SEA", 11.0, "Questionable", 3.0),
+            "third": ("RB", "MIA", 10.0, "Questionable", 1.0), "top": ("RB", "DET", 12.0, "Questionable", 5.0),
+            "backup": ("RB", "SEA", 9.0, None, -5.0)}
+    found = _run(rows, ["star", "top", "starter", "third"], ["backup"], ["star", "top"],
+                 slots=("RB", "RB"))
+    assert found.backups == ()   # with only `starter` out, he wouldn't play
+
+
+def test_a_teammate_is_raised_until_the_feed_catches_up():
+    rows = {"out": ("RB", "SEA", None, "Out", 0.0), "next": ("RB", "SEA", 7.5, None, 0.0),
+            "third": ("RB", "SEA", 1.0, None, 0.0), "other": ("RB", "DAL", 7.0, None, 0.0)}
+    profiles, _valued, points = _world(rows)
+    last_week = {"out": 13.5, "next": 5.5, "third": 1.0, "other": 6.0}
+
+    raised, because = injury_upside.after_ruled_out(points, last_week, profiles)
+    assert raised["next"] == pytest.approx(5.5 + RB_SHARE * 13.5)
+    assert raised["other"] == 7.0
+    assert because == {"next": "out", "third": "out"}
+
+    caught_up = {**points, "next": 9.0, "third": 4.0}
+    assert injury_upside.after_ruled_out(caught_up, last_week, profiles) == (caught_up, {})
+    # Out since before last week: nothing left to price in.
+    del last_week["out"]
+    assert injury_upside.after_ruled_out(points, last_week, profiles) == (points, {})

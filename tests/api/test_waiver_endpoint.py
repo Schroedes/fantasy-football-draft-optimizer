@@ -448,3 +448,28 @@ def test_waivers_lists_the_backup_to_a_questionable_starter(
         assert rows[0]["if_sits"]["practice"] == "limited"
         assert rows[0]["drop"] is None   # three players on a five-man roster
         assert week["hold"] == week["backups"] == []
+
+
+def test_an_eliminated_chopped_team_gets_no_adds(monkeypatch, tmp_path):
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(fmt="redraft"))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    rosters = [{**_ROSTERS[0], "players": None, "starters": None}, _ROSTERS[1]]
+
+    class _FakeClient:
+        def __init__(self, *a, **k): pass
+        def get_json(self, url, *a, **k):
+            for key, val in {
+                f"{V1}/state/nfl": _STATE, f"{V1}/league/L1/rosters": rosters,
+                f"{V1}/league/L1/users": _USERS, f"{V1}/players/nfl": _PLAYERS,
+                "/projections/": _PROJ, "/schedule/": _WEEK_10,
+            }.items():
+                if key in url:
+                    return val
+            return [] if "/transactions/" in url or "/matchups/" in url else {}
+        def close(self): pass
+
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeClient)
+    data = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/waivers").json()
+    assert data["roster_empty"] is True
+    assert data["recommendations"] == data["this_week"]["adds"] == []

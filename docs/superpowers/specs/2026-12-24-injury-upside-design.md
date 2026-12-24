@@ -42,6 +42,28 @@ Goals 3 to 5 were added after Noah asked why Brian Robinson wasn't suggested beh
 
 Games already started count as settled, and injuries are at most five minutes old. If the schedule or projections can't be fetched, the section is left out.
 
+## Changes after the desktop replay (0.1.19)
+
+The rules were replayed on 31,130 past team-weeks in 274 redraft and keeper leagues, 2021 to 2026. The view before the injury news was reconstructed.
+
+| Listed because | Expected to add | Really added |
+|---|---|---|
+| Any reason, small gain | under 1 | 0.01 ± 0.14 |
+| Any reason, medium gain | 1 to 2 | 0.44 ± 0.50 |
+| Any reason, large gain | 2 or more (4.0 on average) | 2.6 ± 0.3 |
+| Quarterback who starts as things stand | 3.1 | 0.1 ± 2.5 |
+| Someone may sit | 1.2 | 0.4 ± 0.2 |
+
+So:
+
+- A pickup must add a point **on average**, not only if the player sits. The real gain still runs below what the tab shows.
+- A quarterback is listed only if you would otherwise be short of one.
+- The free backup to any questionable player of yours is still shown when he isn't recommended: always for a starter, and for a bench player if the backup would add a point.
+- The tab says when the player it lists is questionable himself.
+- A roster with nobody on it gets no adds. In season that is a Chopped team that was cut.
+
+**When a player is ruled out**, the feed drops his projection at once but can be slow to raise his teammates'. Charbonnet was ruled out on 2026-12-24, and Emanuel Wilson's projection only went from 7.0 to 7.4, so the tab offered him as the drop again. Now, until the teammates have risen by half of what they usually gain, the usual gain is used: last week's projection plus the share above. It applies to the first week a player misses, and only on the Waivers tab and its count on the home screen. The Lineup tab still uses the feed as it is.
+
 ## Approaches considered
 
 | Option | Trade-off |
