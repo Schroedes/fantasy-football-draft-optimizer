@@ -110,3 +110,47 @@ def test_many_questionable_players_are_still_weighed_quickly():
     roster = [pid for pid in rows if pid != "free"]
     found = _run(rows, roster, ["free"], ["p13"], slots=("WR",), bench=14)
     assert all(0 < u.chance < 1 for u in found.adds + found.holds)
+
+
+def test_a_free_agent_who_beats_your_starter_needs_no_injury():
+    rows = {"mine": ("QB", "DAL", 18.0, None, 5.0), "worst": ("WR", "NYJ", 5.0, None, -9.0),
+            "best": ("QB", "LV", 21.0, None, 0.0), "next": ("QB", "LAC", 20.0, None, 0.0),
+            "close": ("QB", "DET", 18.5, None, 0.0)}
+    found = _run(rows, ["mine", "worst"], ["next", "best", "close"], ["mine"],
+                 slots=("QB",), bench=1)
+    [best] = found.adds   # the next best would only start instead of him
+    assert (best.player_id, best.drop_player_id, best.if_sits_id) == ("best", "worst", None)
+    assert best.gain_if_sits == best.expected_gain == pytest.approx(3.0)
+    assert found.checked == 3
+
+
+def test_a_better_defense_replaces_yours():
+    rows = {"mine": ("DEF", "CAR", 5.0, None, 5.0), "worst": ("WR", "NYJ", 5.0, None, -9.0),
+            "free": ("DEF", "DEN", 9.0, None, 0.0)}
+    [free] = _run(rows, ["mine", "worst"], ["free"], ["mine"], slots=("DEF",), bench=1).adds
+    assert free.drop_player_id == "mine"
+
+
+def test_your_starters_free_backup_is_shown_even_if_he_would_not_play():
+    rows = {**STARTER_AND_BACKUP, "bench": ("RB", "MIA", 11.5, None, 1.0)}
+    found = _run(rows, ["starter", "bench", "worst"], ["backup"], ["starter"])
+    assert found.adds == ()
+    [backup] = found.backups
+    assert (backup.player_id, backup.if_sits_id, backup.behind_id) == (
+        "backup", "starter", "bench")
+    assert backup.points == pytest.approx(7.0 + RB_SHARE * 12.0)
+    assert backup.gain == 0.0
+
+
+def test_a_backup_worth_adding_is_listed_once():
+    found = _run(STARTER_AND_BACKUP, ["starter", "bench", "worst"], ["backup"], ["starter"])
+    assert [u.player_id for u in found.adds] == ["backup"]
+    assert found.backups == ()
+
+
+def test_what_your_own_backup_gains_counts_against_a_pickup():
+    """`lead` isn't yours, but if he sits your `second` already covers it."""
+    rows = {"second": ("RB", "SEA", 9.0, None, 1.0), "lead": ("RB", "SEA", 20.0, "Doubtful", 9.0),
+            "worst": ("WR", "NYJ", 5.0, None, -9.0), "free": ("RB", "DAL", 9.5, None, 0.0),
+            "other": ("RB", "GB", 5.0, "Questionable", 0.0)}
+    assert _run(rows, ["second", "worst"], ["free"], ["second"], bench=1).adds == ()

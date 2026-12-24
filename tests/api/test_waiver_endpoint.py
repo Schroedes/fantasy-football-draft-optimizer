@@ -401,7 +401,8 @@ def test_waivers_lists_the_backup_to_a_questionable_starter(
         monkeypatch, tmp_path, over, schedule, expected):
     """The injury comes from the weekly feed, not the day-old player list."""
     store = LeagueStore(tmp_path / "ffdo.db")
-    store.upsert(_tracked(**{"fmt": "redraft", **over}))
+    store.upsert(_tracked(**{
+        "fmt": "redraft", "roster_positions": ("QB", "RB", "WR", "BN", "BN"), **over}))
     monkeypatch.setattr(app_mod, "_STORE", store)
 
     players = {**_PLAYERS, "p_backup": {
@@ -434,10 +435,12 @@ def test_waivers_lists_the_backup_to_a_questionable_starter(
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/waivers")
 
     assert res.status_code == 200
-    rows = res.json()["this_week"]
+    week = res.json()["this_week"]
+    rows = week["adds"]
+    assert week["checked"] == (1 if expected else None)
     assert [r["player"]["player_id"] for r in rows] == expected
     if expected:
         assert rows[0]["if_sits"]["player_id"] == "p_rb"
         assert rows[0]["if_sits"]["status"] == "Questionable"
-        assert rows[0]["drop"] is None   # three players on a six-man roster
-        assert res.json()["hold"] == []
+        assert rows[0]["drop"] is None   # three players on a five-man roster
+        assert week["hold"] == week["backups"] == []

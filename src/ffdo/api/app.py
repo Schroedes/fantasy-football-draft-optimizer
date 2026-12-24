@@ -3052,7 +3052,7 @@ def create_app() -> FastAPI:
     def _week_upside(
         lg: TrackedLeague, you, starters, *, free_agent_ids, valued: dict, profiles: dict,
     ) -> injury_upside_mod.WeekUpside:
-        """Who pays off this week if a questionable player sits.
+        """Who is worth a roster spot for this week's lineup.
         `profiles` must carry current injuries. Redraft and keeper only: in
         dynasty a roster spot isn't spent on one week. An extra on the page,
         so if a feed fails there are none."""
@@ -3089,19 +3089,32 @@ def create_app() -> FastAPI:
             {pid: vp.projected_points for pid, vp in weekly.items()},
             valued, profiles, starters, schedule_mod.locked_teams(games), lg)
 
-    def _week_upside_json(upside, profiles: dict) -> list[dict]:
+    def _week_upside_json(upside: injury_upside_mod.WeekUpside, profiles: dict) -> dict:
         def _name(pid: str | None) -> dict | None:
             return None if pid is None else {
                 "player_id": pid, "name": profiles[pid].full_name,
-                "position": profiles[pid].position, "team": profiles[pid].team}
+                "position": profiles[pid].position, "team": profiles[pid].team,
+                "status": profiles[pid].injury_status}
 
-        return [{
-            "player": _name(u.player_id), "drop": _name(u.drop_player_id),
-            "if_sits": {**_name(u.if_sits_id), "status": profiles[u.if_sits_id].injury_status},
-            "chance": round(u.chance, 2), "points": round(u.points, 1),
-            "gain_if_sits": round(u.gain_if_sits, 1),
-            "expected_gain": round(u.expected_gain, 1),
-        } for u in upside]
+        def _row(u) -> dict:
+            return {
+                "player": _name(u.player_id), "drop": _name(u.drop_player_id),
+                "if_sits": _name(u.if_sits_id),
+                "chance": round(u.chance, 2), "points": round(u.points, 1),
+                "gain_if_sits": round(u.gain_if_sits, 1),
+                "expected_gain": round(u.expected_gain, 1),
+            }
+
+        return {
+            "checked": upside.checked,
+            "adds": [_row(u) for u in upside.adds],
+            "backups": [{
+                "player": _name(b.player_id), "if_sits": _name(b.if_sits_id),
+                "behind": _name(b.behind_id), "chance": round(b.chance, 2),
+                "points": round(b.points, 1), "gain": round(b.gain, 1),
+            } for b in upside.backups],
+            "hold": [_row(u) for u in upside.holds],
+        }
 
     def _waivers_espn(lg: TrackedLeague) -> dict:
         """ESPN's waiver recommendations, add/drop always, a FAAB bid
@@ -3170,7 +3183,7 @@ def create_app() -> FastAPI:
         you = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you is None:
             return {"remaining_budget": waiver_budget, "recommendations": [],
-                    "this_week": [], "hold": []}
+                    "this_week": _week_upside_json(injury_upside_mod.WeekUpside(), {})}
 
         # Only players in the ESPN player pool (crosswalked) can be
         # recommended, not the full Sleeper universe the Sleeper branch
@@ -3222,8 +3235,7 @@ def create_app() -> FastAPI:
         return {
             "remaining_budget": round(your_remaining, 1) if your_remaining is not None else None,
             "recommendations": [_waiver_row(r) for r in recommendations],
-            "this_week": _week_upside_json(upside.adds, current),
-            "hold": _week_upside_json(upside.holds, current),
+            "this_week": _week_upside_json(upside, current),
         }
 
     @app.get("/api/leagues/{league_key}/waivers")
@@ -3286,7 +3298,7 @@ def create_app() -> FastAPI:
         you = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you is None:
             return {"remaining_budget": waiver_budget, "recommendations": [],
-                    "this_week": [], "hold": []}
+                    "this_week": _week_upside_json(injury_upside_mod.WeekUpside(), {})}
 
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
@@ -3338,8 +3350,7 @@ def create_app() -> FastAPI:
         return {
             "remaining_budget": round(your_remaining, 1) if your_remaining is not None else None,
             "recommendations": [_waiver_row(r) for r in recommendations],
-            "this_week": _week_upside_json(upside.adds, current),
-            "hold": _week_upside_json(upside.holds, current),
+            "this_week": _week_upside_json(upside, current),
         }
 
     @app.get("/api/leagues/{league_key}/scorecard")

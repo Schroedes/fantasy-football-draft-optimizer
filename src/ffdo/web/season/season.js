@@ -458,7 +458,7 @@ function renderWaivers() {
   const header = _waiversData.remaining_budget != null
     ? `<div class="lineup-header">Remaining budget: $${_waiversData.remaining_budget}</div>`
     : "";
-  const thisWeek = renderWeekUpside(_waiversData.this_week, _waiversData.hold);
+  const thisWeek = renderThisWeek(_waiversData.this_week);
   if (_waiversData.recommendations.length === 0) {
     return header + thisWeek + `<div class="lineup-empty">${thisWeek ? "No adds worth it for the rest of the season" : "No recommended adds right now"}</div>`;
   }
@@ -477,23 +477,32 @@ function renderWaivers() {
   return header + thisWeek + title + `<div class="lineup-list">${rows}</div>`;
 }
 
-// Players who only matter if somebody questionable sits. In points for this
-// week's lineup, unlike the list below them, which is value over the season.
-function renderWeekUpside(adds, holds) {
+// Pickups for this week's lineup, in points. The list below them is value over
+// the rest of the season.
+function renderThisWeek(week) {
+  if (!week || week.checked == null) return "";
   const label = p => `${escapeHtml(p.name)} (${escapeHtml(p.position)})`;
-  const row = (r, action) => `<div class="lineup-row waiver-row">
-      <div>${action}</div>
-      <div>If ${escapeHtml(r.if_sits.name)} (${escapeHtml(r.if_sits.status)}) sits, about a
-        ${Math.round(r.chance * 100)}% chance: ${r.points} projected points,
-        <span class="lineup-delta">+${r.gain_if_sits}</span> for your lineup</div>
-    </div>`;
+  const ifSits = r => `If ${escapeHtml(r.if_sits.name)} (${escapeHtml(r.if_sits.status)}) sits, about a
+    ${Math.round(r.chance * 100)}% chance: ${r.points} projected points`;
+  const gain = points => `<span class="lineup-delta">+${points}</span> for your lineup`;
+  const row = (action, why) =>
+    `<div class="lineup-row waiver-row"><div>${action}</div><div>${why}</div></div>`;
   const rows = [
-    ...(adds || []).map(r => row(r, `Add ${label(r.player)} &mdash; ${
-      r.drop ? `drop ${label(r.drop)}` : "open bench slot, no drop needed"}`)),
-    ...(holds || []).map(r => row(r, `Keep ${label(r.player)} &mdash; already on your bench`)),
+    ...week.adds.map(r => row(
+      `Add ${label(r.player)} &mdash; ${r.drop ? `drop ${label(r.drop)}` : "open bench slot, no drop needed"}`,
+      r.if_sits ? `${ifSits(r)}, ${gain(r.gain_if_sits)}`
+        : `Starts for you as things stand: ${r.points} projected points, ${gain(r.gain_if_sits)}`)),
+    ...week.backups.map(r => row(
+      `${label(r.player)} is a free agent &mdash; not worth adding by the numbers`,
+      `${ifSits(r)}, ${r.behind ? `but ${label(r.behind)} would start ahead of him`
+        : `only ${gain(r.gain)}`}`)),
+    ...week.hold.map(r => row(
+      `Keep ${label(r.player)} &mdash; already on your bench`,
+      `${ifSits(r)}, ${gain(r.gain_if_sits)}`)),
   ];
-  if (rows.length === 0) return "";
-  return `<h3 class="waiver-heading">This week, in case someone sits</h3>
+  const none = week.adds.length ? "" : `<div class="lineup-header">Checked ${week.checked}
+    free agents: none adds a point or more to this week's lineup.</div>`;
+  return `<h3 class="waiver-heading">This week</h3>${none}
     <div class="lineup-list">${rows.join("")}</div>`;
 }
 
