@@ -6,6 +6,8 @@
 // style: no framework, plain template-literal string building, direct DOM
 // queries, module-level singletons (only one season screen is ever mounted
 // at a time, same reasoning as board.js's _leagueKey/_container/_meta).
+import { isChopped, loadChopped, renderChopped } from "../chopped/chopped.js";
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -27,6 +29,7 @@ let _tradesData = null;   // null until the Trades tab has been opened at least 
 let _waiversData = null;  // null until the Waivers tab has been opened at least once
 let _scorecardData = null; // null until the Scorecard tab has been opened at least once
 let _targetsData = null;  // null until the Targets tab has been opened at least once
+let _choppedData = null;  // null until the Chopped tab has been opened at least once
 
 // ---- trade builder modal state ----
 let _tradeBuilderData = null;      // null until the modal has been opened at least once; {teams:[...]} or {error}
@@ -91,6 +94,7 @@ export async function mountSeason(container, leagueKey, meta) {
   // neither currently passes anything beyond the league key.
   const tabParam = (location.hash.split("?tab=")[1] || "").split("&")[0];
   const validTabs = ["lineup", "power", "capital", "trades", "waivers", "scorecard", "targets"];
+  if (isChopped(meta)) validTabs.push("chopped");
   _panel = validTabs.includes(tabParam) ? tabParam : "lineup";
   _pos = "OVR";
   _scope = "starters";
@@ -99,6 +103,7 @@ export async function mountSeason(container, leagueKey, meta) {
   _waiversData = null;
   _scorecardData = null;
   _targetsData = null;
+  _choppedData = null;
   _tradeBuilderData = null;
   _tradeBuilderOpen = false;
   _tradeBuilderPartnerId = null;
@@ -111,7 +116,10 @@ export async function mountSeason(container, leagueKey, meta) {
   _tbSuggestionsPending = false;
 
   container.innerHTML = SHELL;
-  container.querySelector("#season-refresh").addEventListener("click", load);
+  container.querySelector("#season-refresh").addEventListener("click", () => {
+    _choppedData = null;   // the risks move with every finished game
+    load();
+  });
   // One delegated listener on the never-replaced #season-body wrapper --
   // render() only ever rewrites its children's innerHTML, so this survives
   // every re-render (tab clicks, refreshes, and error-then-recover) without
@@ -182,6 +190,7 @@ function renderRightPanel() {
   const tabBar = `
     <div class="panel-tabs">
       <button data-panel-tab="lineup" class="${_panel === "lineup" ? "on" : ""}">Lineup</button>
+      ${isChopped(_meta) ? `<button data-panel-tab="chopped" class="${_panel === "chopped" ? "on" : ""}">Chopped</button>` : ""}
       <button data-panel-tab="power" class="${_panel === "power" ? "on" : ""}">Power ranking</button>
       ${showCapital ? `<button data-panel-tab="capital" class="${_panel === "capital" ? "on" : ""}">Draft capital</button>` : ""}
       <button data-panel-tab="trades" class="${_panel === "trades" ? "on" : ""}">Trades</button>
@@ -195,6 +204,13 @@ function renderRightPanel() {
       return tabBar + `<div class="lineup-loading">Loading this week's lineup&hellip;</div>`;
     }
     return tabBar + renderLineup();
+  }
+  if (_panel === "chopped") {
+    if (_choppedData === null) {
+      openChopped();
+      return tabBar + `<div class="lineup-loading">Working out who's in danger&hellip;</div>`;
+    }
+    return tabBar + renderChopped(_choppedData);
   }
   if (_panel === "trades") {
     if (_tradesData === null) {
@@ -316,6 +332,15 @@ function renderLineup() {
   }).join("");
 
   return `<div class="lineup-header">${escapeHtml(header)}</div><div class="lineup-list">${rows}</div>`;
+}
+
+async function openChopped() {
+  // Same stale-response guard as loadLineup() above.
+  const myKey = _key;
+  const result = await loadChopped(myKey);
+  if (_key !== myKey) return;
+  _choppedData = result;
+  render();
 }
 
 async function loadTrades() {

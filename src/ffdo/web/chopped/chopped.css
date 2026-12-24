@@ -1,0 +1,64 @@
+/* The Chopped tab. Uses the palette in app.css / board.css, and .you-badge,
+   .section-label and .legend from season.css, which is always loaded first. */
+.chop-head p { margin: 0; }
+.chop-title { color: var(--text); font-size: 17px; font-weight: 600; }
+.chop-big { font-family: var(--font-mono); font-size: 30px; margin-right: 4px; }
+.chop-sub { color: var(--muted); font-size: 13px; }
+
+.chop-warning {
+  border: 1px solid color-mix(in oklch, var(--amber) 45%, transparent);
+  background: color-mix(in oklch, var(--amber) 8%, transparent);
+  border-radius: 8px;
+  padding: 12px 14px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.chop-warning strong { color: var(--amber); }
+.chop-evidence { display: block; margin-top: 4px; color: var(--muted); }
+
+/* board.css styles bare table, th and td for the draft board, so what differs
+   here is reset. */
+.chop-table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 13px; }
+.chop-table th, .chop-table td {
+  position: static;
+  width: auto;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  cursor: default;
+}
+.chop-table thead th { color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.chop-table tbody th { font-weight: 500; overflow-wrap: anywhere; }
+.chop-table tr.you { background: color-mix(in oklch, var(--accent) 8%, transparent); }
+.chop-table tr.you .chop-team { color: var(--accent); font-weight: 700; }
+.chop-team { margin-right: 8px; }
+.chop-table th.chop-num, .chop-table td.chop-num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chop-table thead th.chop-num { font-family: inherit; }
+.chop-table td.chop-risk { width: 42%; white-space: nowrap; }
+.chop-bar {
+  display: inline-block;
+  vertical-align: middle;
+  width: calc(100% - 52px);
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.chop-bar > span { display: block; height: 100%; border-radius: 4px; background: var(--red); }
+.chop-pct { display: inline-block; width: 48px; text-align: right; font-family: var(--font-mono); font-weight: 600; }
+.chop-cut { margin: 0; font-size: 13px; color: var(--muted); }
+.chop-cut .section-label { margin-right: 8px; }
+
+@media (max-width: 480px) {
+  .chop-table th, .chop-table td { padding: 9px 5px; }
+  .chop-table td.chop-risk { width: auto; }
+  .chop-bar { display: none; }
+  .chop-pct { width: auto; }
+}
