@@ -85,8 +85,9 @@ def _dynasty_full_season(
     Missed games are left out of the pace if the player is hurt now, or has a
     team and has played this season. Anyone else may simply have lost his job,
     and so may a healthy quarterback, who is only excused the games he was
-    ruled out of. A player with an excuse and no projection was hurt before
-    the season, so last season stands in for it.
+    ruled out of or left inactive for, which look the same in the stats. A
+    player with an excuse and no projection was hurt before the season, so last
+    season stands in for it.
     """
     played, missed, ruled_out = games or GamesSoFar(0, 0)
     excused = 0

@@ -398,7 +398,7 @@ def test_the_models_forecast_replaces_the_ageing_table_for_later_seasons():
 
     def forecast(starters, players, history):
         seen.update(starters=starters, players=players)
-        return {"p": [100.0] * 5}
+        return {"p": [ahead] * 5}
 
     def worth(**kw):
         return ros_value.roster_value(
@@ -406,9 +406,12 @@ def test_the_models_forecast_replaces_the_ageing_table_for_later_seasons():
             season_proj={"p": _proj("p", {"rush_yd": 1000.0})},
             profiles={"p": _profile("p", "RB")}, actuals={"p": 100.0}, weeks_played=18, **kw)["p"].vor
 
-    # The season is over, so only the forecast is left.
-    assert worth(later_seasons=forecast) == pytest.approx(
-        100.0 * dynasty_value.SCALE["years"])
+    ahead = 0.0
+    this_season_only = worth(later_seasons=forecast)
+    ahead = 100.0
+    seasons = 5 + dynasty_value.LEAST_THIS_SEASON
+    assert worth(later_seasons=forecast) - this_season_only == pytest.approx(
+        500.0 / seasons * dynasty_value.SCALE["years"])
     assert seen["starters"] == {"RB": 1}
     assert seen["players"]["p"] == (1.0, ros_value.USUAL_SHARE)
     # Nobody the model can place: back to the table.

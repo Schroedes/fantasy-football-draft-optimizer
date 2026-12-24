@@ -25,19 +25,19 @@ In a one-off comparison during design, gradient-boosted trees (0.63) and nearest
 
 **Before a season**, with ESPN's projections as this season's level, start years 2018 to 2024: agreement with later seasons was 0.58, against 0.55 for the ageing table and 0.53 for the values before 0.1.17. Choosing between players at the same dynasty ADP (2021 to 2024), it gained 10.5 points a season later on, against 11.7 for the table and 8.0 before. That second gap is small and rests on four seasons.
 
-**During a season**, through the app's own code, with this season's pace blended into the projection, 2018 to 2024. Rank agreement with all later seasons:
+**During a season**, with this season's pace blended into the projection and this season counted as the app does, 2018 to 2024. Rank agreement with all later seasons:
 
 | | Preseason | Week 5 | Week 10 | Week 15 |
 |---|---|---|---|---|
-| Model | 0.61 | 0.66 | 0.68 | 0.69 |
-| Ageing table (0.1.17) | 0.55 | 0.59 | 0.63 | 0.65 |
+| Model | 0.59 | 0.64 | 0.68 | 0.69 |
+| Ageing table (0.1.17) | 0.55 | 0.59 | 0.64 | 0.66 |
 | Before 0.1.17 | 0.52 | 0.56 | 0.61 | 0.63 |
 
-The model beat the table in all seven seasons at every point.
+The model beat both in all seven seasons at every point, for the next season as well. Version 0.1.17 counts this season for at least half, because its table predicted worse late in a season without that. The model does as well either way, so the rule stays for both.
 
-**The market is still a little better before a season.** Among its own top 200 (2021 to 2024), Sleeper's dynasty ADP agreed 0.58 with later seasons, the model 0.56 and the ageing table 0.50. Averaging model and market gave 0.59. Four seasons are too few to be sure of gaps that small.
+**The market is still a little better before a season.** Among its own top 200 (2021 to 2024), Sleeper's dynasty ADP agreed 0.58 with later seasons, the model 0.56 and the ageing table 0.53. Averaging model and market gave 0.59. Four seasons are too few to be sure of gaps that small.
 
-**Against the market today** (RosterAudit's top 200, not used in fitting): 0.88 in GDK and 0.91 in Room Temp IQ, against 0.82 and 0.85 for the ageing table.
+**Against the market today** (RosterAudit's top 200, not used in fitting): 0.89 in GDK and 0.91 in Room Temp IQ, against 0.83 and 0.87 for the ageing table.
 
 ## Who takes over
 
@@ -73,4 +73,5 @@ Run `scripts/build_nfl_history.py <last finished season>` after the NFL draft, s
 
 - Forecasts are averages. No player is likely to match his exactly.
 - It doesn't know contracts, coaches, depth charts or how bad an injury is.
-- It is too kind to quarterbacks of 33 or older. In week 15 of 2018 to 2024 it expected 33 points above replacement a season from them, and they gave 19 (51 cases). It is a little low on running backs and receivers under 24.
+- **Quarterbacks of 33 and older are right on average, but not in every era.** At season's end in 2018 to 2024 it expected 25 points above replacement a season from them and they gave 17 (60 cases). In 2009 to 2017 it expected 26 and they gave 35 (69 cases). Extra age inputs didn't improve either, so there are none.
+- It is a little low on running backs and receivers under 24.

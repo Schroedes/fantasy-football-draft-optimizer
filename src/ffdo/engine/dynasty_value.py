@@ -25,6 +25,10 @@ SEASONS_AHEAD: Final[int] = 5
 # replacement starter's points), and how fast that grows with every season.
 SPREAD: Final[float] = 0.3
 SPREAD_GROWTH: Final[float] = 0.5
+# Even when it is nearly over, this season is the best evidence of what a player
+# does next. Without this floor, values late in a season predicted later seasons
+# worse than the ones they replaced.
+LEAST_THIS_SEASON: Final[float] = 0.5
 # Pick values, the fair-trade band and the smallest waiver gain are all in
 # these points, so values keep the size they had when those were chosen.
 SCALE: Final[dict[Goal, float]] = {"years": 2.0, "now": 1.25}
@@ -66,18 +70,24 @@ def value(
 ) -> float:
     """`later` is the dynasty model's forecast of the points above replacement
     in each later season. It replaces the outlook for those seasons.
-    `season_left` is the share of this season still to play, and all that
-    it counts for. For "years", each later season counts in full. For "now",
-    only the next season's worth of games does."""
-    counts = [1.0] * (len(outlook) - 1) if goal == "years" else [1.0 - season_left]
-    weights = [season_left, *counts]
+    `season_left` is the share of this season still to play.
+
+    For "years", each later season counts in full, and this one for what is
+    left of it, but at least LEAST_THIS_SEASON. For "now", only the next
+    season's worth of games counts. A player who is out for the season loses
+    the part still to play, and no more."""
+    if goal == "years":
+        weights = [max(season_left, LEAST_THIS_SEASON), *[1.0] * (len(outlook) - 1)]
+    else:
+        weights = [season_left, 1.0 - season_left]
     total = 0.0
     for year, (points, weight) in enumerate(zip(outlook, weights, strict=False)):
         if year and later is not None:
             total += weight * later[year - 1]
             continue
-        if points <= 0 or (year == 0 and out_for_season):
+        if points <= 0:
             continue
+        counted = weight - season_left if year == 0 and out_for_season else weight
         spread = SPREAD * replacement * math.sqrt(1.0 + SPREAD_GROWTH * year)
-        total += weight * _expected_above(points, replacement, spread)
+        total += counted * _expected_above(points, replacement, spread)
     return SCALE[goal] * total / sum(weights)

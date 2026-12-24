@@ -11,7 +11,7 @@ In dynasty, a player who was out, suspended or on injured reserve was worth noth
 1. **Out, suspended or PUP:** no change in value. It is usually a few games out of a five-year outlook.
 2. **Injured reserve:** he loses the rest of this season and keeps every later one.
 3. **Missed games don't lower his level.** His pace covers the weeks he could play. The fewer games he has played, the closer he stays to his preseason projection.
-4. Rule 3 applies to anyone hurt now, and to healthy players who have a team and have played this season. For a healthy quarterback it covers only the games he was ruled out of, because in the others he may have been benched. It doesn't apply to players who were cut or have never played.
+4. Rule 3 applies to anyone hurt now, and to healthy players who have a team and have played this season. For a healthy quarterback it covers only the games he was ruled out of, because in the others he may have been benched. A quarterback who was left off the game-day roster without being hurt looks the same as one ruled out, so he is excused too. It doesn't apply to players who were cut or have never played.
 5. **Hurt before the season, never projected:** last season stands in for the projection, at 85% of its points per game, if he played at least 8 games of it. In 2026 players were usually projected for 79% to 91% of the season before, depending on position.
 
 Redraft and keeper values don't change. A dynasty player who has missed no games is valued by the same formula as before, but his value over replacement can move, because more players at his position now count.
