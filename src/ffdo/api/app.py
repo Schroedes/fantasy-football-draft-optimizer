@@ -17,6 +17,7 @@ import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
+from ffdo import recorder
 from ffdo.api.draft_pick_ledger import DraftPickLedger
 from ffdo.api.lineup_ledger import LineupLedger
 from ffdo.api.store import LeagueStore
@@ -3064,6 +3065,9 @@ def create_app() -> FastAPI:
             "lineup": lineup_result, "trade": trade_result,
             "waiver": waiver_result, "draft": draft_result,
         }
+
+    # Records the season to data/recordings.sqlite while a server runs the app.
+    recorder.install(app, lambda: _STORE)
 
     # Static mounts MUST be registered last: StaticFiles("/") matches any
     # path under it, so routes declared after this point would be shadowed.

@@ -1150,3 +1150,23 @@ def test_real_app_accepts_the_hook(real_app):
     for path in ("/healthz", "/recordings", "/"):
         assert client.get(path).status_code == 200
     assert "Nothing recorded yet." in client.get("/recordings").text
+
+
+def test_create_app_installs_the_recorder(monkeypatch):
+    calls = []
+    monkeypatch.setattr("ffdo.recorder.install", lambda app, leagues: calls.append((app, leagues)))
+    app = app_mod.create_app()
+
+    [(hooked, leagues)] = calls
+    assert hooked is app
+    # Asked for each time, so it follows a store that is replaced later.
+    monkeypatch.setattr(app_mod, "_STORE", replacement := object())
+    assert leagues() is replacement
+
+
+def test_created_app_serves_the_recordings_page():
+    client = TestClient(app_mod.create_app())
+
+    assert "Nothing recorded yet." in client.get("/recordings").text
+    assert client.get("/").status_code == 200
+    assert _recorder_threads("recorder-loop") == []  # only a running server records
