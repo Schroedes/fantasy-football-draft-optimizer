@@ -15,7 +15,7 @@ from ffdo.api.store import LeagueStore
 from ffdo.api.trade_ledger import TradeLedger
 from ffdo.domain.constants import DYNASTY_AGE_CURVE, SEASON_LENGTH
 from ffdo.domain.models import ProviderCredential, SeasonStatLine
-from ffdo.engine import ros_value, waiver_value
+from ffdo.engine import power_ranking, ros_value, waiver_value
 from ffdo.ingest import players as players_mod
 from ffdo.ingest import projections as proj_mod
 from ffdo.ingest.client import V1
@@ -109,6 +109,20 @@ def test_values_every_projected_player_that_has_a_profile():
     assert result["p_retired"].vor <= 0
 
 
+def _spy_on_vor(monkeypatch, module, name, *, valued_arg):
+    """Collects every player's value from each call to `module.name`, which
+    takes the valued players as positional argument `valued_arg`."""
+    captured = []
+    real = getattr(module, name)
+
+    def _spy(*args, **kwargs):
+        captured.append({pid: vp.vor for pid, vp in args[valued_arg].items()})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, _spy)
+    return captured
+
+
 def test_a_player_has_the_same_value_on_every_screen(monkeypatch, tmp_path):
     store = LeagueStore(tmp_path / "ffdo.db")
     store.upsert(_faab_tracked())
@@ -116,14 +130,7 @@ def test_a_player_has_the_same_value_on_every_screen(monkeypatch, tmp_path):
     resp = _faab_resp()
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", lambda *a, **k: _FaabClient(resp))
 
-    captured = []
-    real_recommend_adds = waiver_value.recommend_adds
-
-    def _spy(free_agent_ids, your_roster_ids, valued, *args, **kwargs):
-        captured.append({pid: vp.vor for pid, vp in valued.items()})
-        return real_recommend_adds(free_agent_ids, your_roster_ids, valued, *args, **kwargs)
-
-    monkeypatch.setattr(waiver_value, "recommend_adds", _spy)
+    captured = _spy_on_vor(monkeypatch, waiver_value, "recommend_adds", valued_arg=2)
 
     client = TestClient(create_app())
     base = "/api/leagues/sleeper:L1:2026"
@@ -293,11 +300,24 @@ def _weekly_calls(calls):
     return [c for c in calls if "/stats/nfl/regular/2026/" in c]
 
 
-# ESPN's own points for p_rb, which the scored stats below disagree with.
-_ESPN_LEAGUE_WITH_POINTS = copy.deepcopy(_ESPN_TRADE_LEAGUE_RAW)
-_ESPN_LEAGUE_WITH_POINTS["teams"][0]["roster"]["entries"][1]["playerPoolEntry"][
-    "player"]["stats"] = [{"statSourceId": 0, "seasonId": 2026,
-                           "scoringPeriodId": 2, "appliedTotal": 33.0}]
+def _espn_league(p_rb_rows, week=3):
+    """The ESPN league during NFL week `week`, with `p_rb_rows` as p_rb's
+    actual points: `(scoringPeriodId, appliedTotal)`, where period 0 is the
+    season total. ESPN only sends weekly rows for this week and the last."""
+    league = copy.deepcopy(_ESPN_TRADE_LEAGUE_RAW)
+    league["scoringPeriodId"] = week
+    league["status"]["currentMatchupPeriod"] = week
+    player = league["teams"][0]["roster"]["entries"][1]["playerPoolEntry"]["player"]
+    player["stats"] = [
+        {"statSourceId": 0, "seasonId": season, "scoringPeriodId": period,
+         "statSplitTypeId": 1 if period else 0, "appliedTotal": points}
+        for season, period, points in (
+            (2025, 0, 250.0), *((2026, *row) for row in p_rb_rows))]
+    return league
+
+
+# 33 points through week 2, which the scored stats below disagree with.
+_ESPN_LEAGUE_WITH_POINTS = _espn_league([(3, 12.0), (2, 20.0), (0, 45.0)])
 # p_rb2 is a free agent in the ESPN league and rostered in the Sleeper one.
 _WEEKLY = {"p_rb": {"rush_yd": 100.0}, "p_rb2": {"rush_yd": 50.0}}
 
@@ -322,6 +342,72 @@ def test_every_screen_counts_points_from_weekly_stats(
     if provider == "espn":
         # ESPN's own number wins where there is one.
         assert actuals["p_rb"] == 33.0
+
+
+def test_espn_rostered_player_and_free_agent_with_the_same_season_are_equal(
+        monkeypatch, tmp_path):
+    [rb_proj] = [p for p in _PROJ if p["player_id"] == "p_rb"]
+    monkeypatch.setitem(_PAST_STATS, "p_twin", _PAST_STATS["p_rb"])
+    resp = {**_base_resp(),
+            f"{V1}/players/nfl": {
+                **_PLAYERS, "p_twin": {**_PLAYERS["p_rb"], "last_name": "Twin"}},
+            "/projections/": [*_PROJ, {**rb_proj, "player_id": "p_twin"}]}
+    base, _calls = _seed_dynasty(
+        monkeypatch, tmp_path, "espn", resp=resp,
+        weekly=dict.fromkeys(("p_rb", "p_twin"), {"rush_yd": 100.0}),
+        # 10 points a week, week 10 being in progress.
+        espn_league=_espn_league([(10, 4.0), (9, 10.0), (0, 94.0)], week=10))
+    all_points = _spy_on_actuals(monkeypatch)
+    all_vor = _spy_on_vor(monkeypatch, waiver_value, "recommend_adds", valued_arg=2)
+
+    assert TestClient(create_app()).get(f"{base}/waivers").status_code == 200
+
+    [points], [vor] = all_points, all_vor
+    assert points["p_rb"] == points["p_twin"] == 90.0
+    assert vor["p_rb"] == vor["p_twin"] > 0
+
+
+def test_an_espn_player_has_the_same_value_on_every_screen(monkeypatch, tmp_path):
+    base, _calls = _seed_dynasty(monkeypatch, tmp_path, "espn", weekly=_WEEKLY,
+                                 espn_league=_ESPN_LEAGUE_WITH_POINTS)
+    on_waivers = _spy_on_vor(monkeypatch, waiver_value, "recommend_adds", valued_arg=2)
+    # The home page shows no player values, only a rank made from them.
+    on_home = _spy_on_vor(monkeypatch, power_ranking, "rank", valued_arg=1)
+    client = TestClient(create_app())
+
+    responses = {name: client.get(f"{base}/{name}")
+                 for name in ("waivers", "home-summary", "trade-builder", "season")}
+    assert {name: r.status_code for name, r in responses.items()} == dict.fromkeys(responses, 200)
+
+    [vor] = on_waivers
+    # The season page ranks too, after the home page.
+    assert on_home[0] == vor
+    shown = {pid: round(max(value, 0.0), 1) for pid, value in vor.items()}
+    assert any(shown.values())
+    season = {p["player_id"]: p["value"]
+              for p in responses["season"].json()["your_roster"]["players"]}
+    builder = {p["player_id"]: p["value"]
+               for team in responses["trade-builder"].json()["teams"]
+               for p in team["players"]}
+    assert season == {pid: shown[pid] for pid in ("p_qb", "p_rb")}
+    assert builder == {pid: shown[pid] for pid in ("p_qb", "p_rb", "p_wr")}
+
+
+def test_espn_fantasy_playoffs_are_not_the_end_of_the_season(monkeypatch, tmp_path):
+    """The league has 14 regular-season matchups."""
+    base, calls = _seed_dynasty(
+        monkeypatch, tmp_path, "espn", weekly=_WEEKLY,
+        espn_league=_espn_league([(16, 8.0), (15, 11.0), (0, 208.0)], week=16))
+    captured = _spy_on_actuals(monkeypatch)
+
+    res = TestClient(create_app()).get(f"{base}/season")
+
+    assert res.status_code == 200
+    assert res.json()["nfl_week"] == {
+        "season": 2026, "week": 16, "season_type": "regular", "complete": False,
+        "values_through_week": 15}
+    assert len(_weekly_calls(calls)) == 15
+    assert captured[0]["p_rb"] == 200.0
 
 
 def test_sleeper_points_cover_weeks_nobody_rostered_the_player(monkeypatch, tmp_path):
@@ -394,19 +480,12 @@ def test_a_productive_free_agent_is_worth_more_than_an_idle_one(monkeypatch, tmp
     base, _calls = _seed_dynasty(
         monkeypatch, tmp_path, "sleeper",
         weekly={"p_hot": {"rec": 8.0, "rec_yd": 150.0}}, resp=resp)
-    captured = []
-    real_recommend_adds = waiver_value.recommend_adds
-
-    def _spy(free_agent_ids, your_roster_ids, valued, *args, **kwargs):
-        captured.append(valued)
-        return real_recommend_adds(free_agent_ids, your_roster_ids, valued, *args, **kwargs)
-
-    monkeypatch.setattr(waiver_value, "recommend_adds", _spy)
+    captured = _spy_on_vor(monkeypatch, waiver_value, "recommend_adds", valued_arg=2)
 
     assert TestClient(create_app()).get(f"{base}/waivers").status_code == 200
 
-    [valued] = captured
-    assert valued["p_hot"].vor > valued["p_idle"].vor
+    [vor] = captured
+    assert vor["p_hot"] > vor["p_idle"]
 
 
 def _clocked_caches(monkeypatch):

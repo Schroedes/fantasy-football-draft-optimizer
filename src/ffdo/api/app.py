@@ -590,7 +590,8 @@ def create_app() -> FastAPI:
         lg: TrackedLeague, through_week: int, league_points: dict[str, float],
     ) -> dict[str, float]:
         """Every player's points after `through_week` weeks, for valuation:
-        `league_points` only covers players while they were on a roster.
+        `league_points` only covers rostered players, and in a Sleeper league
+        only the weeks somebody rostered them.
 
         In a Sleeper league the weekly stats win, and the league's number
         fills in for a player missing from them. In an ESPN league ESPN's

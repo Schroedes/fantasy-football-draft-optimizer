@@ -1,3 +1,5 @@
+import pytest
+
 from ffdo.ingest.espn import actuals
 
 
@@ -7,47 +9,56 @@ class _CW:
     def __init__(self, m): self.espn_to_sleeper = m
 
 
-_MROSTER = {
-    "teams": [
-        {"roster": {"entries": [
-            {"playerId": 1001, "playerPoolEntry": {"player": {"stats": [
-                {"statSourceId": 0, "seasonId": 2026, "scoringPeriodId": 1, "appliedTotal": 18.4},
-                {"statSourceId": 0, "seasonId": 2026, "scoringPeriodId": 2, "appliedTotal": 12.1},
-                {"statSourceId": 1, "seasonId": 2026, "scoringPeriodId": 3, "appliedTotal": 99.0},  # projection, ignore
-                {"statSourceId": 0, "seasonId": 2026, "scoringPeriodId": 11, "appliedTotal": 20.0}, # past cutoff
-            ]}}},
-        ]}},
-    ],
-}
+def _row(period, points, *, season=2026, source=0):
+    return {"statSourceId": source, "seasonId": season, "scoringPeriodId": period,
+            "statSplitTypeId": 1 if period else 0, "appliedTotal": points}
 
 
-def test_sums_actual_period_totals_up_to_cutoff():
-    out = actuals.points_so_far(_MROSTER, _CW({"1001": "s1"}), season=2026, through_week=9)
-    assert out["s1"] == 30.5     # 18.4 + 12.1; period 11 and the projection excluded
+# What a payload holds during week 10: weekly rows for weeks 9 and 10 only,
+# season totals (this season's includes week 10 so far), and projections.
+_LAST_SEASON = _row(0, 366.9, season=2025)
+_PROJECTIONS = [_row(10, 21.0, source=1), _row(0, 310.0, source=1)]
+_ROWS = [_row(10, 30.0), _row(9, 15.0), _row(0, 285.0), _LAST_SEASON, *_PROJECTIONS]
+
+
+def _points(rows, through_week=9, crosswalk=None):
+    mroster = {"teams": [{"roster": {"entries": [
+        {"playerId": 1001, "playerPoolEntry": {"player": {"stats": rows}}}]}}]}
+    return actuals.points_so_far(
+        mroster, crosswalk or _CW({"1001": "s1"}), season=2026, through_week=through_week)
+
+
+def test_counts_the_whole_season_up_to_the_cutoff():
+    assert _points(_ROWS) == {"s1": 255.0}      # 285 without week 10's 30
+
+
+def test_row_order_does_not_matter():
+    assert _points(_ROWS[::-1]) == {"s1": 255.0}
+
+
+def test_counts_both_weekly_rows_once_they_are_final():
+    assert _points(_ROWS, through_week=10) == {"s1": 285.0}
+
+
+def test_a_player_on_bye_last_week_keeps_his_season():
+    assert _points([_row(10, 12.0), _row(0, 240.0), _LAST_SEASON]) == {"s1": 228.0}
+
+
+def test_a_player_who_has_not_played_this_week_keeps_his_season():
+    assert _points([_row(9, 15.0), _row(0, 255.0)]) == {"s1": 255.0}
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [_row(9, 15.0), _LAST_SEASON, *_PROJECTIONS],
+])
+def test_a_player_without_a_season_total_is_left_out(rows):
+    assert _points(rows) == {}
+
+
+def test_no_points_before_a_week_is_final():
+    assert _points([_row(1, 18.4), _row(0, 18.4)], through_week=0) == {}
 
 
 def test_crosswalk_miss_is_skipped():
-    out = actuals.points_so_far(_MROSTER, _CW({}), season=2026, through_week=9)
-    assert out == {}
-
-
-def test_ignores_the_season_aggregate_line_and_other_seasons():
-    """Regression, from a real live payload: ESPN's `stats` array carries a
-    season-aggregate line at `scoringPeriodId == 0` (a duplicate of the
-    per-week totals, not an additional week) and prior seasons' totals
-    under the same key, distinguished only by `seasonId`. Naively summing
-    everything with `statSourceId == 0` double-counts the aggregate and
-    bleeds in last year's points."""
-    mroster = {
-        "teams": [
-            {"roster": {"entries": [
-                {"playerId": 1001, "playerPoolEntry": {"player": {"stats": [
-                    {"statSourceId": 0, "seasonId": 2025, "scoringPeriodId": 0, "appliedTotal": 366.9},
-                    {"statSourceId": 0, "seasonId": 2026, "scoringPeriodId": 0, "appliedTotal": 33.6},
-                    {"statSourceId": 0, "seasonId": 2026, "scoringPeriodId": 1, "appliedTotal": 33.6},
-                ]}}},
-            ]}},
-        ],
-    }
-    out = actuals.points_so_far(mroster, _CW({"1001": "s1"}), season=2026, through_week=1)
-    assert out["s1"] == 33.6
+    assert _points(_ROWS, crosswalk=_CW({})) == {}
