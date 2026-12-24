@@ -671,10 +671,10 @@ def test_every_redraft_screen_uses_each_weeks_projections_and_adp(
     assert len(weekly) == _COMING_WEEK[provider]
     assert all("p_rb" in week for week in weekly)
     assert adp["p_rb"] == 12.0
-    # Nothing past the coming week. (The ESPN home page also shows a lineup
-    # for the week Sleeper says it is.)
+    # Nothing past the coming week. (The ESPN home and waivers pages also look at
+    # the lineup for the week Sleeper says it is, waivers with the week before.)
     assert set(range(1, _COMING_WEEK[provider] + 1)) <= set(_projected_weeks(calls)) <= {
-        *range(1, _COMING_WEEK[provider] + 1), 10}
+        *range(1, _COMING_WEEK[provider] + 1), 9, 10}
 
 
 def test_dynasty_values_fetch_no_weekly_projections(monkeypatch, tmp_path):

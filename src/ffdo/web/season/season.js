@@ -467,6 +467,9 @@ function renderWaivers() {
   const header = _waiversData.remaining_budget != null
     ? `<div class="lineup-header">Remaining budget: $${_waiversData.remaining_budget}</div>`
     : "";
+  if (_waiversData.roster_empty) {
+    return `<div class="lineup-empty">Your roster is empty, so there is nobody to add for. In a Chopped league that means your team is out.</div>`;
+  }
   const thisWeek = renderThisWeek(_waiversData.this_week);
   if (_waiversData.recommendations.length === 0) {
     return header + thisWeek + `<div class="lineup-empty">${thisWeek ? "No adds worth it for the rest of the season" : "No recommended adds right now"}</div>`;
@@ -494,20 +497,25 @@ function renderThisWeek(week) {
   const practiced = {none: ", no practice at last report", limited: ", limited in practice", full: ", practiced in full"};
   const ifSits = r => `If ${escapeHtml(r.if_sits.name)} (${escapeHtml(r.if_sits.status)}${practiced[r.if_sits.practice] || ""}) sits, about a
     ${Math.round(r.chance * 100)}% chance: ${r.points} projected points`;
+  // The player himself may be hurt too.
+  const news = r => r.raised_by
+    ? `<div>Projection raised because ${escapeHtml(r.raised_by.name)} is out</div>` : "";
+  const caveat = p => ["Questionable", "Doubtful"].includes(p.status)
+    ? `<div>${escapeHtml(p.name)} is ${escapeHtml(p.status.toLowerCase())} himself${practiced[p.practice] || ""}</div>` : "";
   const gain = points => `<span class="lineup-delta">+${points}</span> for your lineup`;
-  const row = (action, why) =>
-    `<div class="lineup-row waiver-row"><div>${action}</div><div>${why}</div></div>`;
+  const row = (r, action, why) =>
+    `<div class="lineup-row waiver-row"><div>${action}</div><div>${why}</div>${news(r)}${caveat(r.player)}</div>`;
   const rows = [
-    ...week.adds.map(r => row(
+    ...week.adds.map(r => row(r,
       `Add ${label(r.player)} &mdash; ${r.drop ? `drop ${label(r.drop)}` : "open bench slot, no drop needed"}`,
       r.if_sits ? `${ifSits(r)}, ${gain(r.gain_if_sits)}`
         : `Starts for you as things stand: ${r.points} projected points, ${gain(r.gain_if_sits)}`)),
-    ...week.backups.map(r => row(
-      `${label(r.player)} is a free agent &mdash; not worth adding by the numbers`,
+    ...week.backups.map(r => row(r,
+      `${label(r.player)} is a free agent &mdash; not recommended by the numbers`,
       `${ifSits(r)}, ${r.behind ? `but ${label(r.behind)} would start ahead of him`
-        : r.gain >= 1 ? `${gain(r.gain)}, but everyone you could drop is worth more`
+        : r.gain >= 1 ? `${gain(r.gain)}, but too little on average, or everyone you could drop is worth more`
         : `only ${gain(r.gain)}`}`)),
-    ...week.hold.map(r => row(
+    ...week.hold.map(r => row(r,
       `Keep ${label(r.player)} &mdash; already on your bench`,
       `${ifSits(r)}, ${gain(r.gain_if_sits)}`)),
   ];

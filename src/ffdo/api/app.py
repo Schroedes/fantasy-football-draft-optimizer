@@ -2797,7 +2797,8 @@ def create_app() -> FastAPI:
                 upside = _week_upside(
                     lg, you, current_starters, free_agent_ids=free_agent_ids,
                     valued=valued, profiles=profiles)
-                waiver_recs = waiver_value_mod.recommend_adds(
+                # An empty roster in season is a Chopped team that was cut.
+                waiver_recs = [] if not you.player_ids else waiver_value_mod.recommend_adds(
                     free_agent_ids, waiver_value_mod.droppable_player_ids(you),
                     valued, profiles, lg,
                     FAAB_BID_CURVE if is_faab else None, your_remaining,
@@ -3097,7 +3098,7 @@ def create_app() -> FastAPI:
         `profiles` must carry current injuries. Redraft and keeper only: in
         dynasty a roster spot isn't spent on one week. An extra on the page,
         so if a feed fails there are none."""
-        if lg.resolved_format == "dynasty":
+        if lg.resolved_format == "dynasty" or not you.player_ids:
             return injury_upside_mod.WeekUpside()
         sleeper = client_mod.SleeperClient()
         try:
@@ -3105,8 +3106,8 @@ def create_app() -> FastAPI:
             if nfl.season_type != "regular" or nfl.complete:
                 return injury_upside_mod.WeekUpside()
             _profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
-            [weekly_proj] = _projections_through(
-                nfl.season, nfl.week, first=nfl.week,
+            *earlier, weekly_proj = _projections_through(
+                nfl.season, nfl.week, first=max(1, nfl.week - 1),
                 espn_id_index=espn_id_index, profiles=profiles)
             # Without the schedule nobody knows whose game has started, and a
             # pickup who has already played is worse than no advice.
@@ -3126,11 +3127,16 @@ def create_app() -> FastAPI:
         weekly = weekly_lineup_mod.weekly_value(
             weekly_proj, lg, weekly_points=weekly_proj, profiles=profiles,
             bye_teams=schedule_mod.bye_teams(games, all_teams))
-        return injury_upside_mod.week_upside(
-            free_agent_ids, waiver_value_mod.droppable_player_ids(you),
+        points, raised = injury_upside_mod.after_ruled_out(
             {pid: vp.projected_points for pid, vp in weekly.items()},
-            valued, profiles, starters, schedule_mod.locked_teams(games), lg,
+            {pid: scoring.score_stats(line.stats, lg.scoring_settings)
+             for pid, line in ((earlier[0] if earlier else None) or {}).items()},
+            profiles)
+        upside = injury_upside_mod.week_upside(
+            free_agent_ids, waiver_value_mod.droppable_player_ids(you),
+            points, valued, profiles, starters, schedule_mod.locked_teams(games), lg,
             reports=reports)
+        return replace(upside, raised=raised)
 
     def _week_upside_json(upside: injury_upside_mod.WeekUpside, profiles: dict) -> dict:
         def _name(pid: str | None) -> dict | None:
@@ -3142,6 +3148,7 @@ def create_app() -> FastAPI:
 
         def _row(u) -> dict:
             return {
+                "raised_by": _name(upside.raised.get(u.player_id)),
                 "player": _name(u.player_id), "drop": _name(u.drop_player_id),
                 "if_sits": _name(u.if_sits_id),
                 "chance": round(u.chance, 2), "points": round(u.points, 1),
@@ -3153,6 +3160,7 @@ def create_app() -> FastAPI:
             "checked": upside.checked,
             "adds": [_row(u) for u in upside.adds],
             "backups": [{
+                "raised_by": _name(upside.raised.get(b.player_id)),
                 "player": _name(b.player_id), "if_sits": _name(b.if_sits_id),
                 "behind": _name(b.behind_id), "chance": round(b.chance, 2),
                 "points": round(b.points, 1), "gain": round(b.gain, 1),
@@ -3245,7 +3253,8 @@ def create_app() -> FastAPI:
         upside = _week_upside(
             lg, you, starters, free_agent_ids=free_agent_ids, valued=valued, profiles=current)
 
-        recommendations = waiver_value_mod.recommend_adds(
+        # An empty roster in season is a Chopped team that was cut.
+        recommendations = [] if not you.player_ids else waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, current, lg,
             FAAB_BID_CURVE if is_faab else None, your_remaining,
             keep=upside.hold_ids, starting=upside.lineup,
@@ -3281,6 +3290,7 @@ def create_app() -> FastAPI:
             "remaining_budget": round(your_remaining, 1) if your_remaining is not None else None,
             "recommendations": [_waiver_row(r) for r in recommendations],
             "this_week": _week_upside_json(upside, current),
+            "roster_empty": not you.player_ids,
         }
 
     @app.get("/api/leagues/{league_key}/waivers")
@@ -3355,7 +3365,8 @@ def create_app() -> FastAPI:
         upside = _week_upside(
             lg, you, starters, free_agent_ids=free_agent_ids, valued=valued, profiles=current)
 
-        recommendations = waiver_value_mod.recommend_adds(
+        # An empty roster in season is a Chopped team that was cut.
+        recommendations = [] if not you.player_ids else waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, current, lg,
             FAAB_BID_CURVE if is_faab else None, your_remaining,
             keep=upside.hold_ids, starting=upside.lineup,
@@ -3397,6 +3408,7 @@ def create_app() -> FastAPI:
             "remaining_budget": round(your_remaining, 1) if your_remaining is not None else None,
             "recommendations": [_waiver_row(r) for r in recommendations],
             "this_week": _week_upside_json(upside, current),
+            "roster_empty": not you.player_ids,
         }
 
     @app.get("/api/leagues/{league_key}/scorecard")
