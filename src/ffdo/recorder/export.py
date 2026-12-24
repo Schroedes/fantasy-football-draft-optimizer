@@ -80,9 +80,9 @@ The bids table holds the high bids seen during a Sleeper auction.
 
 Things to know
   - A source is never filled in late. The problems table says what was not saved:
-    "failed" can be retried while its time window is open, while "missed" means the time passed with
-    nothing saved, and it was never filled in later. Final picks are different:
-    they are fetched after the draft.
+    "failed" can be retried while its time window is open, while "missed" means
+    the time passed with nothing saved, and it was never filled in later. Final
+    picks are different: they are fetched after the draft.
   - In a saved lineup page the "ledger" block was made up by the recording run, so
     ignore it. lineup_seen and waivers_seen are what you were actually shown.
   - A transaction_id that held a GUID (ESPN's) is replaced by a short hash of it.
