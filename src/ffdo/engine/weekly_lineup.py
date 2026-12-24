@@ -71,12 +71,21 @@ def optimal_slots(
     valued: Mapping[str, ValuedPlayer],
     league,
 ) -> dict[int, str | None]:
-    points = {pid: vp.projected_points for pid, vp in valued.items()}
-    positions = {pid: vp.profile.position for pid, vp in valued.items()}
+    return fill_slots(
+        {pid: vp.projected_points for pid, vp in valued.items()},
+        {pid: vp.profile.position for pid, vp in valued.items()},
+        league.starting_slots)
+
+
+def fill_slots(
+    points: Mapping[str, float],
+    positions: Mapping[str, str],
+    slots: Sequence[str],
+) -> dict[int, str | None]:
+    """The highest-scoring lineup: slot index -> player, `None` if left empty."""
     ranked = rank_by_position(points, positions)
     cursor: dict[str, int] = dict.fromkeys(ranked, 0)
 
-    slots = league.starting_slots
     dedicated = [(i, s) for i, s in enumerate(slots) if s not in FLEX_ELIGIBILITY]
     # Narrowest first, whatever order the league lists them in: a SUPER_FLEX
     # that chose before FLEX could take a WR and leave a QB, whom FLEX

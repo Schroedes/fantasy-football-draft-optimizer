@@ -647,7 +647,8 @@ def _spy_on_projections(monkeypatch):
 
 def _projected_weeks(calls):
     return sorted(int(c.split("/2026/")[1].split("?")[0])
-                  for c in calls if "/projections/nfl/2026/" in c)
+                  for c in calls
+                  if "/projections/nfl/2026/" in c and "&_=" not in c)   # not the injury status
 
 
 # The week the league is in: the fake Sleeper's is 10, the ESPN league's 3.
