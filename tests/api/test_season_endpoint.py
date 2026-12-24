@@ -240,9 +240,10 @@ def test_dynasty_league_fetches_player_history_and_uses_the_real_curve(monkeypat
     # has no entry for this player's ages, which already differs from
     # redraft's max(0, current_full - banked) whether or not history was ever
     # fetched. So assert the wiring directly, mirroring
-    # test_redraft_league_never_calls_the_stats_endpoint's recording pattern:
+    # test_redraft_league_never_fetches_past_seasons' recording pattern:
     # one call per finished season in range(2021, lg.season).
-    history_calls = sorted(c for c in calls if "/stats/nfl/regular/" in c)
+    history_calls = sorted(c for c in calls
+                           if "/stats/nfl/regular/" in c and "/regular/2026/" not in c)
     assert history_calls == [f"{V1}/stats/nfl/regular/{season}"
                              for season in range(2021, 2026)], history_calls
 
@@ -266,9 +267,10 @@ def test_dynasty_league_fetches_player_history_and_uses_the_real_curve(monkeypat
     assert dynasty_val != redraft_val
 
 
-def test_redraft_league_never_calls_the_stats_endpoint(monkeypatch, tmp_path):
+def test_redraft_league_never_fetches_past_seasons(monkeypatch, tmp_path):
     """A redraft league must not fetch player history at all -- no wasted
-    calls for the common case."""
+    calls for the common case. This season's weekly stats are still fetched,
+    for points so far."""
     store = LeagueStore(tmp_path / "ffdo.db")
     store.upsert(_tracked(fmt="redraft"))
     monkeypatch.setattr(app_mod, "_STORE", store)
@@ -297,7 +299,8 @@ def test_redraft_league_never_calls_the_stats_endpoint(monkeypatch, tmp_path):
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _RecordingClient)
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/season")
     assert res.status_code == 200
-    assert not any("/stats/nfl/regular/" in c for c in calls), (
+    assert not any("/stats/nfl/regular/" in c and "/regular/2026/" not in c
+                   for c in calls), (
         f"redraft league must never fetch player history: {calls}")
 
 

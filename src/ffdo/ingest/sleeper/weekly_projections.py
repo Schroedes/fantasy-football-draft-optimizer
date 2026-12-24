@@ -19,9 +19,11 @@ def fetch(sleeper: SleeperClient, season: int, week: int) -> dict[str, WeeklyPro
         "?season_type=regular&position[]=QB&position[]=RB"
         "&position[]=WR&position[]=TE&position[]=DEF"
         "&position[]=K")
+    if not isinstance(raw, list):
+        raise RuntimeError("Sleeper's weekly projections are not a list")
 
     out: dict[str, WeeklyProjection] = {}
-    for row in raw or []:
+    for row in raw:
         player_id = row.get("player_id")
         stats = row.get("stats") or {}
         if not player_id or not stats:

@@ -130,6 +130,42 @@ def test_trade_builder_includes_future_picks_for_a_dynasty_league(monkeypatch, t
         assert "original_roster_id" in pick
 
 
+def test_dynasty_trade_builder_and_season_give_your_players_the_same_value(
+        monkeypatch, tmp_path):
+    """Your players are 24 to 27 years old, and one has missed most of every
+    past season, so both screens must use the age curve and that history."""
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(fmt="dynasty"))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+
+    resp = {
+        f"{V1}/state/nfl": _STATE, f"{V1}/league/L1/rosters": _ROSTERS,
+        f"{V1}/league/L1/users": _USERS, f"{V1}/league/L1/traded_picks": [],
+        f"{V1}/players/nfl": _PLAYERS, "/projections/": _PROJ, "/matchups/": _MATCHUPS,
+        f"{V1}/stats/nfl/regular/2026/": {},   # no weekly stats yet
+        "/stats/nfl/regular/": {"p_rb": {"gp": 6, "rush_yd": 500.0},
+                                "p_wr": {"gp": 17, "rec_yd": 1100.0}},
+    }
+
+    class _FakeClient:
+        def __init__(self, *a, **k): pass
+        def get_json(self, url, *a, **k):
+            return next((v for key, v in resp.items() if key in url), {})
+        def close(self): pass
+
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeClient)
+    client = TestClient(create_app())
+    base = "/api/leagues/sleeper:L1:2026"
+    season = {p["player_id"]: p["value"]
+              for p in client.get(f"{base}/season").json()["your_roster"]["players"]}
+    teams = client.get(f"{base}/trade-builder").json()["teams"]
+    builder = {p["player_id"]: p["value"]
+               for p in next(t for t in teams if t["is_you"])["players"]}
+
+    assert any(season.values())
+    assert builder == season
+
+
 _ESPN_TRADE_LEAGUE_RAW = {
     "status": {"currentMatchupPeriod": 3},
     "settings": {"scheduleSettings": {"matchupPeriodCount": 14}},

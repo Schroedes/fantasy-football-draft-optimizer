@@ -52,3 +52,12 @@ def _no_live_schedule_fetch(monkeypatch):
     def _down():
         raise httpx.ConnectError("network is off in tests")
     monkeypatch.setattr(app_mod, "_fetch_schedule_csv", _down)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_espn_projections(monkeypatch):
+    """Same for ESPN's public weekly projections: "down" by default, which
+    leaves Sleeper's numbers as they are."""
+    def _down(season, week):
+        raise httpx.ConnectError("network is off in tests")
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)

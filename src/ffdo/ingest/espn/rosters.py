@@ -21,20 +21,22 @@ def fetch(
         f"{BASE}/seasons/{season}/segments/0/leagues/{league_id}"
         "?view=mTeam&view=mRoster&view=mSettings")
 
-    settings = raw.get("settings") or {}
-    # `status` is a sibling of `settings` at the payload's top level, not
-    # nested under it -- confirmed live 2026-09-16 (`raw["status"]`, not
-    # `raw["settings"]["status"]`). Reading it from the wrong place silently
-    # left this at 0 forever, which made every ESPN league's season-to-date
-    # actuals compute as "no weeks final yet," always, regardless of the
-    # real week.
-    current_period = int((raw.get("status") or {}).get("currentMatchupPeriod") or 0)
-    period_count = int((settings.get("scheduleSettings") or {}).get("matchupPeriodCount") or 18)
+    # The NFL week, as Sleeper's `nfl_state` gives it. `currentMatchupPeriod`
+    # counts fantasy matchups, which fall behind the week when a playoff
+    # matchup lasts two weeks, so it is only a fallback. Both are at the
+    # payload's top level, not under `settings`.
+    current_week = raw.get("scoringPeriodId")
+    if current_week is None:
+        current_week = (raw.get("status") or {}).get("currentMatchupPeriod")
+    current_week = int(current_week or 0)
+    # Not when the league's own regular season ends: the NFL plays on through
+    # the fantasy playoffs.
+    complete = current_week > 18
     week = NflWeek(
         season=season,
-        week=current_period,
-        season_type="regular" if current_period <= period_count else "post",
-        complete=current_period > period_count,
+        week=current_week,
+        season_type="post" if complete else "regular",
+        complete=complete,
     )
 
     entries: list[RosterEntry] = []

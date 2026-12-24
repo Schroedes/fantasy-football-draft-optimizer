@@ -1,4 +1,5 @@
 import httpx
+import pytest
 
 from ffdo.ingest.espn import rosters
 from ffdo.ingest.espn.client import EspnClient
@@ -14,6 +15,7 @@ _LEAGUE_RAW = {
     "settings": {
         "scheduleSettings": {"matchupPeriodCount": 14},
     },
+    "scoringPeriodId": 10,
     "status": {"currentMatchupPeriod": 10},
     "teams": [
         {"id": 1, "name": "Alpha",
@@ -71,14 +73,33 @@ def test_fetch_tags_a_crosswalked_ir_player_as_reserve():
     assert e.reserve_ids == ("s2",)
 
 
-def test_week_past_matchup_period_count_is_complete():
-    raw = {**_LEAGUE_RAW, "status": {"currentMatchupPeriod": 15}}
+@pytest.mark.parametrize("scoring_period, matchup_period, week, complete", [
+    # Fantasy playoffs, in a league with 14 regular-season matchups.
+    (16, 16, 16, False),
+    # Two-week playoff matchups: the matchup number falls behind the week.
+    (18, 16, 18, False),
+    (19, 16, 19, True),
+])
+def test_week_is_the_nfl_week_not_the_matchup(scoring_period, matchup_period, week, complete):
+    raw = {**_LEAGUE_RAW, "scoringPeriodId": scoring_period,
+           "status": {"currentMatchupPeriod": matchup_period}}
 
     def handler(request):
         return httpx.Response(200, json=raw)
 
-    _e, week, _r = rosters.fetch(_client(handler), "L1", 2026, _CROSSWALK)
-    assert week.complete is True
+    _e, nfl, _r = rosters.fetch(_client(handler), "L1", 2026, _CROSSWALK)
+    assert (nfl.week, nfl.complete) == (week, complete)
+    assert nfl.season_type == ("post" if complete else "regular")
+
+
+def test_week_falls_back_to_the_matchup_period():
+    raw = {k: v for k, v in _LEAGUE_RAW.items() if k != "scoringPeriodId"}
+
+    def handler(request):
+        return httpx.Response(200, json=raw)
+
+    _e, nfl, _r = rosters.fetch(_client(handler), "L1", 2026, _CROSSWALK)
+    assert (nfl.week, nfl.complete) == (10, False)
 
 
 def test_status_is_read_from_the_payload_top_level_not_under_settings():
@@ -86,7 +107,7 @@ def test_status_is_read_from_the_payload_top_level_not_under_settings():
     it. A payload that (wrongly) only carries a nested copy must not be
     mistaken for the real thing -- it should read as week 0, same as a
     payload with no status at all."""
-    raw = {**_LEAGUE_RAW, "status": {},
+    raw = {**_LEAGUE_RAW, "scoringPeriodId": None, "status": {},
            "settings": {**_LEAGUE_RAW["settings"],
                         "status": {"currentMatchupPeriod": 10}}}
 
