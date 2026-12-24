@@ -67,6 +67,14 @@ def _dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
+def _holds(data: bytes, raw: bytes) -> bool:
+    """Whether a stored payload can still be read back as `raw`."""
+    try:
+        return zlib.decompress(data) == raw
+    except zlib.error:
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class Recording:
     kind: str
@@ -180,7 +188,10 @@ class RecordingStore:
             ).rowcount
             if not added:
                 return False
-            conn.execute("INSERT OR IGNORE INTO payloads VALUES (?, ?)", (sha, zlib.compress(raw)))
+            stored = conn.execute("SELECT data FROM payloads WHERE sha256 = ?", (sha,)).fetchone()
+            if stored is None or not _holds(stored["data"], raw):
+                conn.execute("INSERT OR REPLACE INTO payloads VALUES (?, ?)",
+                             (sha, zlib.compress(raw)))
             conn.execute(f"DELETE FROM problems WHERE {_KEY}", key)
         return True
 
@@ -207,13 +218,22 @@ class RecordingStore:
 
     def latest(self, kind: str, source: str, league_key: str = "") -> Recording | None:
         """The newest recording that can still be read."""
-        with self._open() as conn, closing(conn.execute(
-            "SELECT r.*, p.data FROM recordings r JOIN payloads p USING (sha256) "
-            "WHERE kind = ? AND source = ? AND league_key = ? "
-            "ORDER BY r.captured_at DESC, r.rowid DESC",
-            (kind, source, league_key),
-        )) as rows:
-            return next(self._readable(rows), None)
+        with self._open() as conn:
+            # Sorting a join would pull every matching payload into memory first.
+            rows = conn.execute(
+                "SELECT * FROM recordings WHERE kind = ? AND source = ? AND league_key = ? "
+                "ORDER BY captured_at DESC, rowid DESC",
+                (kind, source, league_key),
+            ).fetchall()
+            for row in rows:
+                stored = conn.execute("SELECT data FROM payloads WHERE sha256 = ?",
+                                      (row["sha256"],)).fetchone()
+                if stored is None:
+                    continue
+                found = next(self._readable([dict(row) | dict(stored)]), None)
+                if found is not None:
+                    return found
+        return None
 
     def index(self, limit: int | None = None) -> list[Recording]:
         """What has been recorded, newest first, without reading any payload."""

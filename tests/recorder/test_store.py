@@ -326,3 +326,32 @@ def test_a_database_error_without_a_code_is_passed_on(store, monkeypatch):
 
     with pytest.raises(sqlite3.DatabaseError, match="from a wrapper"):
         store.has("adp", "a", "espn")
+
+
+def test_latest_reads_no_more_payloads_than_it_needs(store, monkeypatch):
+    for i in range(3):
+        store.save("adp", f"slot-{i}", "espn", i, captured_at=T0 + timedelta(hours=i))
+    statements = []
+    connect = store._connect
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(store, "_connect", traced)
+
+    assert store.latest("adp", "espn").payload == 2
+    [read] = [sql for sql in statements if "FROM payloads" in sql or "JOIN payloads" in sql]
+    assert "ORDER BY" not in read  # sorting would pull every matching blob first
+
+
+@pytest.mark.parametrize("bad", [b"not zlib", zlib.compress(b"not json")])
+def test_saving_identical_content_repairs_an_unreadable_payload(store, path, bad):
+    store.save("adp", "a", "espn", {"x": 1}, captured_at=T0)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE payloads SET data = ?", (bad,))
+
+    store.save("adp", "b", "espn", {"x": 1}, captured_at=T0 + timedelta(hours=1))
+
+    assert [r.payload for r in store.load()] == [{"x": 1}, {"x": 1}]
