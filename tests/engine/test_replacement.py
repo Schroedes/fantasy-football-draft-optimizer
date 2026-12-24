@@ -65,3 +65,30 @@ def test_replacement_level_is_monotone_in_team_count():
     big = replacement.replacement_levels(
         points, positions, _league(["QB", "RB", "WR", "BN"], num_teams=12))
     assert big["RB"] < small["RB"]
+
+
+def _bench_league(slots):
+    return LeagueProfile(league_id="x", season=2026, num_teams=10, roster_positions=slots,
+                         scoring_settings={}, budget=None)
+
+
+def test_replacement_level_can_sit_partway_into_the_benches():
+    """Benches hold 13% QB, 38% RB, 38% WR and 11% TE (scripts/research/snake.py)."""
+    league = _bench_league(("QB", "RB", "WR", "TE", "K", *["BN"] * 10))
+    ids = {f"{pos}{i}": pos for pos in ("QB", "RB", "WR", "TE", "K") for i in range(60)}
+    points = {pid: 100.0 - int(pid.lstrip("QBRWTEK")) for pid in ids}
+
+    usual = replacement.replacement_levels(points, ids, league)
+    halfway = replacement.replacement_levels(points, ids, league, bench_depth=0.5)
+
+    assert set(usual.values()) == {90.0}
+    # Half of 100 bench spots, on top of the 10 starters at each position.
+    assert halfway == {"QB": 84.0, "RB": 71.0, "WR": 71.0, "TE": 84.0, "K": 90.0}
+
+
+def test_replacement_level_past_the_last_player_is_the_last_player():
+    league = _bench_league(("RB", *["BN"] * 10))
+    points = {f"r{i}": 100.0 - i for i in range(12)}
+    levels = replacement.replacement_levels(
+        points, dict.fromkeys(points, "RB"), league, bench_depth=1.0)
+    assert levels == {"RB": 89.0}
