@@ -67,7 +67,7 @@ def sit_chance(profile: PlayerProfile, report: PracticeReport | None = None) -> 
     by_practice = _FINAL_QUESTIONABLE["QB" if profile.position == "QB" else "other"]
     if report is None:
         return _NOT_YET_ANNOUNCED
-    if report.game_status == "Doubtful":
+    if report.game_status in ("Doubtful", "Out"):   # Sleeper may be behind
         return _DOUBTFUL
     if report.game_status == "Questionable":
         return by_practice[report.practice]

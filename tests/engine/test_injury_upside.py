@@ -180,6 +180,7 @@ def test_nobody_worth_more_than_the_pickup_adds_is_dropped():
     ("TE", "Questionable", PracticeReport("full", "Questionable"), 0.07),
     ("QB", "Questionable", PracticeReport(None, "Questionable"), 0.47),
     ("RB", "Questionable", PracticeReport("none", "Doubtful"), 0.98),
+    ("RB", "Questionable", PracticeReport("full", "Out"), 0.98),
 ])
 def test_the_chance_of_sitting_follows_the_practice_report(position, status, report, expected):
     profile = PlayerProfile("p", "P", "X", position, "SEA", 25, 3, status, True)
