@@ -34,5 +34,5 @@ Later seasons improved in four of the five start years and slipped by 0.8 in 202
 ## Limits
 
 - The test starts before a season. Values in the middle of one use the same formula, untested.
-- **Young backups:** players of 25 or younger do beat this curve on average. A bonus for being next in line hardly moved the test (up to 0.4 points a swap), so there is none. Being behind an *old* starter showed no extra value for running backs (27 players) or receivers (11), and some for quarterbacks (11). The model learned from NFL history will cover this. It plugs in at `dynasty_value.season_outlook`.
+- **Young backups:** players of 25 or younger do beat this curve on average. A bonus for being next in line hardly moved the test (up to 0.4 points a swap), so there is none. Being behind an *old* starter showed no extra value for running backs (27 players) or receivers (11), and some for quarterbacks (11). The model learned from NFL history has since replaced the ageing table for most players: see 2026-12-24-dynasty-model-design.md.
 - The app doesn't know how bad an injury is, so market swaps still leave injured players out.

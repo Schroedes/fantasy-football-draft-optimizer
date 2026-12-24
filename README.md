@@ -11,11 +11,14 @@ game has already started is never suggested as a swap). Weekly
 projections for quarterbacks, running backs, receivers and tight ends
 average Sleeper's and ESPN's; if one is down, the other is used.
 
-Dynasty values are a real, multi-year model: this week's projected value
-is projected forward using an age curve fit from real historical Sleeper
-data (not a hand-authored guess), discounted for both time and
-injury/durability risk, and collapsed back into a single season-scale
-number.
+Dynasty values cover this season and the next five. A model trained on
+every NFL season since 1999, scored with your league's own settings,
+forecasts the later ones from a player's level, age, draft pick and past
+seasons, with injuries, lost jobs and retirement included. Rebuild its data
+twice a year, after the NFL draft and after the regular season, with
+`uv run python scripts/build_nfl_history.py <last finished season>`. The
+data comes from [nflverse](https://github.com/nflverse/nflverse-data)
+(CC BY 4.0).
 
 The **Trades** tab shows every real trade in the league (not just yours),
 each with its value at the moment it happened and how that trade has

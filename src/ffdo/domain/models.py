@@ -57,6 +57,26 @@ class GamesSoFar(NamedTuple):
     ruled_out: int = 0
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class NflHistory:
+    """Past NFL seasons, one entry per player and season in every array, sorted
+    by player and then season. `games` is 0 for a season he sat out."""
+    player: np.ndarray
+    position: np.ndarray
+    season: np.ndarray
+    age: np.ndarray       # on December 31 of that season
+    years: np.ndarray     # seasons since his first
+    pick: np.ndarray      # overall NFL draft pick, 0 if undrafted
+    games: np.ndarray
+    stats: Mapping[str, np.ndarray]   # by Sleeper's stat names
+
+
+@dataclass(frozen=True, slots=True)
+class DraftedPlayer:
+    pick: int             # overall NFL draft pick, 0 if undrafted
+    born: date | None
+
+
 @dataclass(frozen=True, slots=True)
 class SeasonProjection:
     player_id: str
