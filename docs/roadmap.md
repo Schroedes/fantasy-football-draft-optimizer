@@ -13,7 +13,7 @@ One package is one session, one branch and one pull request into `main`.
 | ☑ | **C. One source of player values** | 7 ESPN averaged with Sleeper, plus the groundwork below | `api/app.py`, `ingest/projections.py`, `ingest/sleeper/`, `ingest/espn/` | B | Medium |
 | ☑ | **D. Record the season** | Everything under "What the app should record" in the report | New module, `api/store.py` | – | Medium |
 | ☑ | **E. Rest-of-season value** | 9 weekly projections in waivers and trades | `engine/ros_value.py` | C | Medium |
-| ☐ | **F. Auction prices** | 5 mix with the room's prices, bid 10% under | `engine/auction.py`, auction half of `api/board.py` | – | Medium |
+| ☑ | **F. Auction prices** | 5 mix with the room's prices, bid 10% under | `engine/auction.py`, auction half of `api/board.py` | – | Medium |
 | ☐ | **G. Late-scratch alert** | 8 | `engine/weekly_lineup.py`, lineup part of `web/season/` | C | Medium |
 | ☐ | **H. Dynasty trade targets** | 13 market rank beside our value | `engine/trade_targets.py`, trade part of `web/season/` | A, E | Medium |
 | ☑ | **I. Chopped screen** | 10 risk of being cut, hoarding warning | New engine file and new screen | C | Medium |

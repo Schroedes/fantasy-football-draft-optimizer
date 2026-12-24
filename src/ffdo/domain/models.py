@@ -195,6 +195,25 @@ class DraftState:
 
 
 @dataclass(frozen=True, slots=True)
+class PastSale:
+    """One player sold in a finished auction."""
+    position: str
+    amount: int
+    # That season's ADP, or None if he wasn't ranked.
+    adp: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class PastAuction:
+    """What a league paid for its QBs, RBs, WRs and TEs in one past season."""
+    season: int
+    num_teams: int
+    budget: int
+    starting_slots: tuple[str, ...]
+    sales: tuple[PastSale, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ValuedPlayer:
     profile: PlayerProfile
     projected_points: float

@@ -62,6 +62,10 @@ const BOARD_MARKUP = `
           <span class="label">VOR</span>
           <b id="nom-vor">&mdash;</b>
         </div>
+        <div class="nom-stat" id="nom-suggested-stat" hidden>
+          <span class="label">Bid up to</span>
+          <b id="nom-suggested" class="accent">&mdash;</b>
+        </div>
         <div class="nom-stat" id="nom-maxbid-stat" hidden>
           <span class="label">Your max</span>
           <b id="nom-maxbid" class="accent">&mdash;</b>
@@ -71,6 +75,7 @@ const BOARD_MARKUP = `
           <b id="nom-posbudget">&mdash;</b>
         </div>
       </div>
+      <div id="nom-price-mix" class="nom-price-mix" hidden></div>
       <div id="nom-next-best" class="nom-next-best" hidden>
         <span class="label">Next best available</span>
         <div class="nom-next-best-row">
@@ -151,6 +156,7 @@ const BOARD_MARKUP = `
       <label class="hide-drafted"><input type="checkbox" id="hide-drafted" checked> Hide drafted</label>
       <input id="search" type="search" placeholder="Search players&hellip;" autocomplete="off">
     </nav>
+    <div id="room-note" class="room-note" hidden></div>
     <div id="board-scroll">
       <table id="board">
         <thead><tr>
@@ -159,6 +165,7 @@ const BOARD_MARKUP = `
           <th id="th-lineup-value" data-sort="lineup_value" hidden title="How much this player would add to your starting lineup right now, given who you've already drafted">Lineup Val</th>
           <th id="th-baseline" data-sort="baseline">Fair $</th>
           <th id="th-money" data-sort="adjusted">Adj $</th>
+          <th id="th-bid" data-sort="bid" hidden title="10% under Adj $, and never more than you can afford">Bid $</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -306,6 +313,7 @@ async function refreshLive() {
 }
 
 function defaultBidGuess(p) {
+  if (p.bid !== undefined) return p.bid;
   return p.baseline !== undefined ? Math.max(1, Math.round(p.baseline * 0.9)) : 0;
 }
 
@@ -412,6 +420,18 @@ function renderMoneyHeader() {
     thBaseline.hidden = false;
   }
   document.getElementById("th-lineup-value").hidden = d.format !== "snake";
+
+  // Only with past auctions to learn from does the board suggest a bid.
+  const seasons = d.room_seasons;
+  document.getElementById("th-bid").hidden = !seasons;
+  const note = document.getElementById("room-note");
+  note.hidden = !seasons;
+  if (seasons) {
+    const years = seasons.length > 1
+      ? `${seasons.slice(0, -1).join(", ")} and ${seasons.at(-1)}` : seasons[0];
+    note.textContent = "Prices are halfway between our value and what this room paid in "
+      + `${years}. Bid $ is 10% under Adj $.`;
+  }
 }
 
 function renderCow() {
@@ -543,7 +563,7 @@ function renderTable() {
   const isSnake = state.data.format === "snake";
 
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="${isSnake ? 10 : 9}" class="empty-msg">No players match the current filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${isSnake || state.data.room_seasons ? 10 : 9}" class="empty-msg">No players match the current filters.</td></tr>`;
     return;
   }
 
@@ -559,6 +579,7 @@ function renderTable() {
     ].filter(Boolean).join(" ");
     const money = p.baseline !== undefined
       ? `<td>$${p.baseline}</td><td class="adj-cell">$${p.adjusted}</td>`
+        + (p.bid !== undefined ? `<td class="bid-cell">$${p.bid}</td>` : "")
       : `<td colspan="2">${survivalCell(p.survival)}</td>`;
     const lineupValue = isSnake ? `<td class="lineup-value-cell">${p.lineup_value}</td>` : "";
     return `<tr class="${classes}" data-id="${p.player_id}">
@@ -613,6 +634,17 @@ function renderNominated() {
   const posBudgetStat = document.getElementById("nom-posbudget-stat");
   const nextBestEl = document.getElementById("nom-next-best");
   const isAuction = p.baseline !== undefined;
+
+  const hasBid = p.bid !== undefined;
+  document.getElementById("nom-suggested-stat").hidden = !hasBid;
+  const priceMix = document.getElementById("nom-price-mix");
+  priceMix.hidden = !hasBid;
+  if (hasBid) {
+    document.getElementById("nom-suggested").textContent = `$${p.bid}`;
+    priceMix.textContent = p.room_price === null
+      ? `Our value $${p.our_price} · no room price for this position`
+      : `Our value $${p.our_price} · Room pays $${p.room_price}`;
+  }
 
   document.getElementById("nom-baseline-label").textContent = isAuction ? "Baseline" : "Survival";
   document.getElementById("nom-adjusted-label").textContent = isAuction ? "Adjusted" : "Pos.";

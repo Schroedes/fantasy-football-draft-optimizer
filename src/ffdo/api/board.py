@@ -155,7 +155,10 @@ def build_auction_board(
     *,
     roster_id: int | None = None,
     teams: Mapping[int, TeamProfile] | None = None,
+    mix: auction.RoomMix | None = None,
 ) -> dict:
+    """`mix` is given when `baseline` is its prices, and adds what they're
+    made of and a suggested bid to the board."""
     factor = auction.inflation_factor(baseline, state, league)
     drafted = state.drafted_player_ids()
     spent = state.spent_by_roster()
@@ -206,10 +209,18 @@ def build_auction_board(
             "max_bid": your_max_bid,
             "drafted": pid in drafted,
         })
+        if mix is not None:
+            room = mix.room.get(pid)
+            rows[-1] |= {
+                "our_price": round(mix.ours[pid], 1),
+                "room_price": None if room is None else round(room, 1),
+                "bid": auction.suggested_bid(adjusted, your_max_bid),
+            }
     rows.sort(key=lambda r: r["vor"], reverse=True)
 
     return {
         "format": "auction",
+        **({} if mix is None else {"room_seasons": list(mix.seasons)}),
         "draft_status": state.status,
         "live_nomination": build_live_nomination(state),
         "inflation": round(factor, 3),

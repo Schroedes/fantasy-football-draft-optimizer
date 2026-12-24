@@ -14,6 +14,9 @@ def detect_format(raw: dict[str, Any]) -> str:
     settings = raw.get("settings") or {}
     if settings.get("type") == 2:
         return "dynasty"
+    if settings.get("type") == 3:
+        # Chopped. Nobody keeps players, though Sleeper sets max_keepers to 1.
+        return "redraft"
     if (settings.get("type") == 1
             or (settings.get("max_keepers") or 0) > 0
             or raw.get("previous_league_id")):
