@@ -2,7 +2,7 @@
 
 Runs only where Home Assistant started the app, which is where the token it
 needs exists. Every few minutes on a game day it looks at each league's lineup,
-and it pushes each ruled-out starter once.
+and it pushes each ruled-out starter once, or a few times if sending seems to fail.
 """
 
 from __future__ import annotations
@@ -24,6 +24,9 @@ from ffdo.domain.models import TrackedLeague
 _API = "http://supervisor/core/api/services"
 _OPTIONS = Path("/data/options.json")
 _CHECK_EVERY = 300.0  # seconds
+# A notification can arrive although sending it seemed to fail, so trying again
+# until it works could repeat it all day.
+_MAX_TRIES = 3
 _PHONE = "mobile_app_"
 _REASON = {
     "Out": "is out", "IR": "is on injured reserve", "PUP": "is on the PUP list",
@@ -58,11 +61,13 @@ class HomeAssistant:
             name for domain in self._request("GET").json() if domain["domain"] == "notify"
             for name in domain["services"] if name.startswith(_PHONE))
 
-    def notify(self, phone: str, title: str, message: str, url: str | None = None) -> None:
+    def notify(self, phone: str, title: str, message: str, *, tag: str,
+               url: str | None = None) -> None:
+        """A notification with the same `tag` replaces the earlier one."""
         # `ttl` and `priority` make Android deliver at once while it is idle, and
         # `interruption-level` gets past an iPhone's Focus. `clickAction` is
         # Android's name for `url`.
-        data = {"ttl": 0, "priority": "high",
+        data = {"tag": tag, "ttl": 0, "priority": "high",
                 "push": {"interruption-level": "time-sensitive"}}
         if url:
             data |= {"url": url, "clickAction": url}
@@ -128,6 +133,8 @@ class ScratchPush:
         self._home = home
         self._path = path
         self._stop = threading.Event()
+        # Notification key -> times tried. Also saved, but the disk can be full.
+        self._tries: dict[str, int] = {}
 
     def start(self) -> None:
         # A daemon, so a check that is under way can't hold up a shutdown.
@@ -166,13 +173,12 @@ class ScratchPush:
                 _log.warning("Could not check %s for late scratches: %s",
                              league.league_key, type(exc).__name__)
                 continue
-            new = [s for s in scratches if s["team"] in playing
-                   and not self._was_sent(self._key(league, week, s))]
-            if not new:
-                continue
-            self._home.notify(phone, *_notification(league, new), url=_team_page(league))
-            for scratch in new:
-                self._mark_sent(self._key(league, week, scratch), now)
+            due = {self._key(league, week, s): s for s in scratches if s["team"] in playing}
+            due = {key: s for key, s in due.items() if self._may_send(key)}
+            if due:
+                title, message = _notification(league, list(due.values()))
+                self._send(list(due), lambda: self._home.notify(
+                    phone, title, message, tag=next(iter(due)), url=_team_page(league)))
 
     def _phone(self) -> str | None:
         """Where to push. Says so once on the phone itself, or, if there is more
@@ -180,12 +186,12 @@ class ScratchPush:
         phones = self._home.phones()
         key = f"setup:{','.join(phones)}"
         if len(phones) == 1:
-            if not self._was_sent(key):
-                self._home.notify(phones[0], "Late-scratch alerts are on",
-                                  "You'll hear here when a starter is ruled out on game day.")
-                self._mark_sent(key, datetime.now(timezone.utc))
+            if self._may_send(key):
+                self._send([key], lambda: self._home.notify(
+                    phones[0], "Late-scratch alerts are on",
+                    "You'll hear here when a starter is ruled out on game day.", tag="setup"))
             return phones[0]
-        if not self._was_sent(key):
+        if self._may_send(key):
             if phones:
                 message = (
                     "Several phones have the Home Assistant app. Choose one under Settings > "
@@ -194,9 +200,22 @@ class ScratchPush:
             else:
                 message = ("No phone has the Home Assistant app with notifications allowed, so "
                            "late-scratch alerts only show in the draft optimizer itself.")
-            self._home.show("Late-scratch alerts need a phone", message)
-            self._mark_sent(key, datetime.now(timezone.utc))
+            self._send([key], lambda: self._home.show(
+                "Late-scratch alerts need a phone", message))
         return None
+
+    def _send(self, keys: list[str], send: Callable[[], None]) -> None:
+        """Send one notification, about everything in `keys`. The try is counted
+        first, so that a crash or a lost answer can't lead to one try too many."""
+        for key in keys:
+            self._count(key, self._tried(key) + 1)
+        try:
+            send()
+        except httpx.HTTPError as exc:
+            _log.warning("Could not send a late-scratch notification: %s", type(exc).__name__)
+            return
+        for key in keys:
+            self._count(key, _MAX_TRIES)   # done, so no more tries
 
     # -- what was sent already, kept across restarts
 
@@ -208,18 +227,30 @@ class ScratchPush:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self._path)
         conn.execute("CREATE TABLE IF NOT EXISTS scratch_push "
-                     "(key TEXT PRIMARY KEY, sent_at TEXT NOT NULL)")
+                     "(key TEXT PRIMARY KEY, tries INTEGER NOT NULL)")
         return closing(conn)
 
-    def _was_sent(self, key: str) -> bool:
-        with self._connect() as conn:
-            return conn.execute(
-                "SELECT 1 FROM scratch_push WHERE key = ?", (key,)).fetchone() is not None
+    def _may_send(self, key: str) -> bool:
+        return self._tried(key) < _MAX_TRIES
 
-    def _mark_sent(self, key: str, now: datetime) -> None:
-        with self._connect() as conn, conn:
-            conn.execute("INSERT OR IGNORE INTO scratch_push VALUES (?, ?)",
-                         (key, now.isoformat()))
+    def _tried(self, key: str) -> int:
+        saved = 0
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT tries FROM scratch_push WHERE key = ?", (key,)).fetchone()
+                saved = row[0] if row else 0
+        except (OSError, sqlite3.Error) as exc:
+            _log.warning("Could not read which alerts were sent: %s", type(exc).__name__)
+        return max(saved, self._tries.get(key, 0))
+
+    def _count(self, key: str, tries: int) -> None:
+        self._tries[key] = tries
+        try:
+            with self._connect() as conn, conn:
+                conn.execute("INSERT OR REPLACE INTO scratch_push VALUES (?, ?)", (key, tries))
+        except (OSError, sqlite3.Error) as exc:
+            _log.warning("Could not save that an alert was sent: %s", type(exc).__name__)
 
 
 def from_environment(leagues, week, scratches, path: Path) -> ScratchPush | None:

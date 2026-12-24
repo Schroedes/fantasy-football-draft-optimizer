@@ -33,7 +33,7 @@ This also fixes the Lineup tab's suggestions. They used to pick the best lineup 
 
 **The alert goes away** once you bench the player, or his game starts.
 
-**Phone push.** Where Home Assistant runs the app, a thread checks every league every five minutes while a game is still to come that day, from 12:00 UTC on. It covers starters who play that day, puts one league's scratches in one notification, and sends each player once a week. Tapping it opens the league in Sleeper or ESPN, because this app can't set a lineup. With more than one phone it asks which to use instead of guessing, since one may belong to someone else. It doesn't touch the scorecard, which records only advice you opened.
+**Phone push.** Where Home Assistant runs the app, a thread checks every league every five minutes while a game is still to come that day, from 12:00 UTC on. It covers starters who play that day, puts one league's scratches in one notification, and sends each player once a week. If Home Assistant's answer gets lost, the same notification is tried three times at most, and a repeat replaces the earlier one on the phone. Tapping it opens the league in Sleeper or ESPN, because this app can't set a lineup. With more than one phone it asks which to use instead of guessing, since one may belong to someone else. It doesn't touch the scorecard, which records only advice you opened.
 
 ## Approaches considered
 

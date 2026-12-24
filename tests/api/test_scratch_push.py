@@ -1,7 +1,8 @@
 """Pushing late-scratch alerts to the phone through Home Assistant."""
 
 import json
-from datetime import datetime, timezone
+import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -221,3 +222,66 @@ def test_the_app_finds_scratches_without_noting_that_you_saw_the_advice(monkeypa
         push.check(SUNDAY)
     assert [title for _, title, _ in _alerts(phone)] == ["Test League: W R is out"]
     assert app_mod._LINEUP_LEDGER.get("sleeper:L1:2026", 2026, 10) is None
+
+
+# -- never flooding the phone --
+
+def _no_answer(phone):
+    """Delivers what it is sent, but the answer gets lost on the way back."""
+    def handler(request):
+        response = phone(request)
+        if request.method == "POST":
+            raise httpx.ReadTimeout("no answer", request=request)
+        return response
+    return handler
+
+
+def _afternoon(push):
+    for minute in range(0, 240, 5):
+        push.check(SUNDAY + timedelta(minutes=minute))
+
+
+def test_an_alert_whose_answer_never_arrives_is_sent_three_times_at_most(tmp_path):
+    phone = _Phone()
+    _afternoon(_push(tmp_path, _no_answer(phone), [_scratch()]))
+    assert len(_alerts(phone)) == 3
+    assert len(phone.sent) == 6   # the hello too
+    # Restarting the app does not start the count again.
+    _afternoon(_push(tmp_path, _no_answer(phone), [_scratch()]))
+    assert len(phone.sent) == 6
+
+
+def test_an_alert_that_cannot_be_saved_as_sent_goes_out_once(tmp_path, monkeypatch):
+    def broken(*args):
+        raise sqlite3.OperationalError("disk is full")
+    phone = _Phone()
+    push = _push(tmp_path, phone, [_scratch()])
+    monkeypatch.setattr(push, "_connect", broken)
+    _afternoon(push)
+    assert len(_alerts(phone)) == 1
+    assert len(phone.sent) == 2
+
+
+def test_the_choose_a_phone_message_is_limited_too(tmp_path):
+    phone = _Phone("mobile_app_pixel", "mobile_app_ipad")
+    _afternoon(_push(tmp_path, _no_answer(phone), [_scratch()]))
+    assert len(phone.sent) == 3
+
+
+def test_an_outage_does_not_use_up_the_tries(tmp_path):
+    phone = _Phone()
+    push = _push(tmp_path, phone, [_scratch()])
+    phone.down = True
+    for minute in range(0, 60, 5):
+        with pytest.raises(httpx.HTTPError):
+            push.check(SUNDAY + timedelta(minutes=minute))
+    phone.down = False
+    push.check(SUNDAY + timedelta(hours=1))
+    assert len(_alerts(phone)) == 1
+
+
+def test_a_lost_answer_in_one_league_does_not_stop_the_others(tmp_path):
+    phone = _Phone()
+    _push(tmp_path, _no_answer(phone), [_scratch()], leagues=[
+        _tracked(name="One"), _tracked(league_key="two", name="Two")]).check(SUNDAY)
+    assert [title.split(":")[0] for _, title, _ in _alerts(phone)] == ["One", "Two"]
