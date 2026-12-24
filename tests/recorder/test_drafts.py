@@ -10,7 +10,17 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from ffdo.domain.models import ProviderCredential, TrackedLeague
+from ffdo.api import board as board_mod
+from ffdo.domain.models import (
+    DraftPick,
+    DraftState,
+    LeagueProfile,
+    PlayerProfile,
+    ProviderCredential,
+    TeamProfile,
+    TrackedLeague,
+    ValuedPlayer,
+)
 from ffdo.ingest.espn.client import EspnClient
 from ffdo.recorder import drafts, sources
 from ffdo.recorder.drafts import (
@@ -123,6 +133,62 @@ def test_a_complete_or_minimal_body_is_not_a_board(store, body):
     assert store.index() == []
 
 
+def _built_board(fmt):
+    """A board from the app's own builder, as `get_board` returns it."""
+    league = LeagueProfile(league_id="L1", season=2026, num_teams=2,
+                           roster_positions=("RB", "RB"), scoring_settings={}, budget=200)
+    valued = {f"p{n}": ValuedPlayer(
+        profile=PlayerProfile(player_id=f"p{n}", first_name="Test", last_name=f"Player{n}",
+                              position="RB", team="SF", age=25, years_exp=3,
+                              injury_status=None, active=True),
+        projected_points=100.0, adjusted_points=100.0, vor=50.0 - n, tier=1, adjustments={},
+    ) for n in range(6)}
+    state = DraftState(
+        draft_id="D1", draft_type=fmt, status="drafting", num_teams=2, rounds=2, budget=200,
+        picks=(DraftPick(pick_no=1, round=1, draft_slot=1, roster_id=1, picked_by="user-id-9",
+                         player_id="p0", amount=20),),
+        nominated_player_id="p1", current_bid=3)
+    teams = {1: TeamProfile(1, "Invented Team"), 2: TeamProfile(2, "Made-up Squad")}
+    if fmt == "auction":
+        board = board_mod.build_auction_board(
+            league, state, valued, dict.fromkeys(valued, 10.0), roster_id=1, teams=teams)
+    else:
+        board = board_mod.build_snake_board(
+            league, state, valued, {}, {}, {"picks": []}, roster_id=1, teams=teams)
+    return {**board, "is_mock": False}
+
+
+@pytest.mark.parametrize("fmt, own_keys", [
+    ("auction", {"live_nomination", "inflation", "budget", "optimal_plan"}),
+    ("snake", {"cost_of_waiting", "snake_plan"}),
+])
+def test_the_apps_own_boards_are_saved_without_names(store, path, fmt, own_keys):
+    body = _built_board(fmt)
+    assert "Invented Team" in str(body)  # or this test would prove nothing
+
+    assert save_board(store, _league(), body, T0) is True
+
+    [row] = store.load("draft_board")
+    # A new key fails this on purpose: check that it names nobody before adding it.
+    assert set(row.payload) == own_keys | {
+        "format", "draft_status", "picks_made", "players", "is_mock"}
+    assert [player["player_id"] for player in row.payload["players"]] == [
+        "p1", "p2", "p3", "p4", "p5"]
+    text = _stored_text(path)
+    for private in ("Invented Team", "Made-up Squad", "user-id-9"):
+        assert private not in text
+
+
+def test_a_board_already_saved_is_not_prepared_again(store, monkeypatch):
+    save_board(store, _league(), _board(), T0)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("saving cleans and hashes the whole board")
+
+    monkeypatch.setattr(store, "save", refuse)
+    assert save_board(store, _league(), _board(), T0 + MINUTE) is False
+
+
 def test_is_complete():
     assert is_complete({"draft_status": "complete", "is_mock": True})
     assert not is_complete(_board())
@@ -233,6 +299,20 @@ def test_a_store_that_cannot_be_written_does_not_raise(store, sleeper, monkeypat
     monkeypatch.setattr(store, "note", locked)
 
     assert _finish(store) is False
+
+
+@pytest.mark.parametrize("status", ["complete", "drafting"])
+def test_a_store_that_fails_in_another_way_does_not_raise_either(
+        store, sleeper, monkeypatch, caplog, status):
+    def refused(*args, **kwargs):
+        raise PermissionError("C:/Users/private-name/recordings.sqlite")
+
+    sleeper.meta = _draft(status)
+    for method in ("save", "note", "clear_problem"):
+        monkeypatch.setattr(store, method, refused)
+
+    assert _finish(store) is False
+    assert "PermissionError" in caplog.text and "private-name" not in caplog.text
 
 
 # -- ESPN -------------------------------------------------------------------
@@ -456,6 +536,39 @@ def test_gives_up_120_days_after_the_latest_board(store, sleeper):
         "D1", "sleeper", "missed", (latest + 120 * DAY + 6 * HOUR).isoformat())
 
 
+def test_a_newer_board_revives_a_draft_that_was_given_up(store, sleeper):
+    sleeper.meta = _draft("pre_draft")
+    save_board(store, _league(), _board(0), T0)
+    _finish_all(store, T0 + 121 * DAY)
+    assert [p.status for p in store.problems()] == ["missed"]
+
+    drafting = T0 + 127 * DAY
+    sleeper.meta = _draft("drafting")
+    save_board(store, _league(), _board(1), drafting)
+    _finish_all(store, drafting)
+    assert store.problems() == []
+    save_board(store, _league(), _board(50), drafting + HOUR)
+    sleeper.meta = _draft()
+    _finish_all(store, drafting + 2 * HOUR)
+
+    assert store.has("draft_picks", "D1", "sleeper", SLEEPER)
+    assert store.problems() == []
+
+
+@pytest.mark.parametrize("method", ["index", "problems"])
+def test_a_locked_file_does_not_stop_the_caller(store, sleeper, monkeypatch, caplog, method):
+    save_board(store, _league(), _board(), T0)
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, method, locked)
+    _finish_all(store, T0)
+
+    assert sleeper.calls == []
+    assert "OperationalError" in caplog.text
+
+
 # -- bids -------------------------------------------------------------------
 
 class Clock:
@@ -515,6 +628,16 @@ def test_a_new_nomination_at_the_same_price_is_stored(store, feed):
         watcher.poll_once()
 
     assert _amounts(store) == [("p1", 1, 1), ("p2", 1, 1)]
+
+
+def test_a_poll_without_a_nomination_does_not_repeat_the_bid(store, feed):
+    feed(_bid("1"), _draft("drafting", metadata={}), _bid("1"), _bid("2"))
+    watcher = BidWatcher(store, "D1")
+
+    for _ in range(4):
+        watcher.poll_once()
+
+    assert _amounts(store) == [("p1", 1, 1), ("p1", 2, 1)]
 
 
 def test_a_new_watcher_does_not_store_the_last_bid_again(store, feed):

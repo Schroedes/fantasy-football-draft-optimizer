@@ -45,11 +45,14 @@ def save_board(store: RecordingStore, league: TrackedLeague, body: dict, now: da
     """Save the first board shown at each number of picks made."""
     if "format" not in body or is_complete(body):
         return False
+    key = (_BOARD, f"{league.draft_id}:{body['picks_made']}", "app")
+    if store.has(*key, league.league_key):
+        return False  # most requests end here, before the costly work of saving
     # The rosters and history name teams, and the final picks hold the same facts.
     payload = {key: value for key, value in body.items() if key not in ("rosters", "history")}
     payload["players"] = [player for player in body["players"] if not player["drafted"]]
-    return store.save(_BOARD, f"{league.draft_id}:{body['picks_made']}", "app", payload,
-                      season=league.season, league_key=league.league_key, captured_at=now)
+    return store.save(*key, payload, season=league.season, league_key=league.league_key,
+                      captured_at=now)
 
 
 # -- final picks ------------------------------------------------------------
@@ -124,7 +127,10 @@ def finish_draft(store: RecordingStore, league_key: str, draft_id: str, season: 
         return store.save(_PICKS, draft_id, source, result, season=season,
                           league_key=league_key, captured_at=now)
     except Exception as exc:
-        _quietly(store.note, *key, "failed", _describe(exc), at=now)
+        try:
+            store.note(*key, "failed", _describe(exc), at=now)
+        except Exception as error:  # a file error is not always an sqlite3 one
+            _log.warning("Could not note that draft %s failed: %s", draft_id, _describe(error))
         return False
 
 
@@ -150,23 +156,32 @@ def finish_drafts(store: RecordingStore, now: datetime, *,
     A board can be opened weeks before its draft, so an old one is checked less
     often but for a long time.
     """
+    try:
+        rows, problems = store.index(), store.problems()
+    except Exception as exc:
+        _log.warning("Could not look for finished drafts: %s", _describe(exc))
+        return
+
     latest_board, saved = {}, set()
-    for row in store.index():  # newest first
+    for row in rows:  # newest first
         if row.kind == _BOARD:
             draft_id = row.slot.rpartition(":")[0]
             latest_board.setdefault((row.league_key, draft_id),
                                     datetime.fromisoformat(row.captured_at))
         elif row.kind == _PICKS:
             saved.add((row.league_key, row.slot))
-    given_up = {(p.league_key, p.slot) for p in store.problems()
-                if p.kind == _PICKS and p.status == "missed"}
+    given_up = {(p.league_key, p.slot): datetime.fromisoformat(p.updated_at)
+                for p in problems if p.kind == _PICKS and p.status == "missed"}
 
     for (league_key, draft_id), seen in latest_board.items():
-        if (league_key, draft_id) in saved | given_up:
+        missed_at = given_up.get((league_key, draft_id))
+        if (league_key, draft_id) in saved or (missed_at is not None and missed_at > seen):
             continue
         key = (_PICKS, draft_id, _source(league_key), league_key)
         is_live = now - seen < _LIVE_FOR
         try:
+            if missed_at is not None:
+                store.clear_problem(*key)  # a newer board: the draft is on after all
             if now - seen > _GIVE_UP_AFTER:
                 store.note(*key, "missed", "no final picks within 120 days", at=now)
             elif _is_due(store, key, is_live, now):
@@ -243,10 +258,10 @@ class BidWatcher:
             # A watch that is resumed must not store the standing bid twice.
             stored = self._store.bids(self._draft_id)
             self._last = {key: stored[-1][key] for key in bid} if stored else {}
-        if bid == self._last:
+        # Without a nominated player there is no bid to store or to remember.
+        if bid["player_id"] is None or bid == self._last:
             return
-        if bid["player_id"] is not None:
-            self._store.add_bid(self._draft_id, **bid, seen_at=datetime.now(timezone.utc))
+        self._store.add_bid(self._draft_id, **bid, seen_at=datetime.now(timezone.utc))
         self._last = bid
 
     def _warn(self, exc: Exception) -> None:
