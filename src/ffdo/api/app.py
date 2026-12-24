@@ -19,6 +19,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
 from ffdo import recorder
+from ffdo.api.background_value import BackgroundValue
 from ffdo.api.draft_pick_ledger import DraftPickLedger
 from ffdo.api.lineup_ledger import LineupLedger
 from ffdo.api.store import LeagueStore
@@ -332,6 +333,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest.espn import teams as espn_teams_mod
     from ffdo.ingest.espn import transactions as espn_transactions_mod
     from ffdo.ingest.espn import weekly_projections as espn_weekly_mod
+    from ffdo.ingest.sleeper import past_auctions as past_auctions_mod
     from ffdo.ingest.sleeper import historical_weekly_stats as historical_weekly_stats_mod
     from ffdo.ingest.sleeper import player_history as player_history_mod
     from ffdo.ingest.sleeper import traded_picks as traded_picks_mod
@@ -414,6 +416,9 @@ def create_app() -> FastAPI:
     # An hour, though the schedule rarely changes: the fallback table is
     # cached here too, so this also bounds how long an outage outlives itself.
     bye_week_caches: dict[int, _TTLCache] = {}
+    # In the background, because reading a room's past auctions takes about
+    # twenty requests and the live board must not wait for them.
+    room_curves: dict[tuple, BackgroundValue] = {}
 
     def _projections_cache_for(season: int) -> _TTLCache:
         return projections_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -572,6 +577,28 @@ def create_app() -> FastAPI:
                 "&position[]=WR&position[]=TE&position[]=DEF"
                 "&position[]=K"),
             season)
+
+    def _room_curve(league_id: str, lg) -> auction.RoomCurve | None:
+        """What this Sleeper league usually pays at auction, or `None` if it
+        has no comparable past auction or they can't be read."""
+        def _load() -> auction.RoomCurve | None:
+            sleeper = client_mod.SleeperClient()
+            try:
+                past = past_auctions_mod.read(
+                    sleeper, league_id, adp_means=lambda market: _adp_means(market, lg))
+            finally:
+                sleeper.close()
+            return auction.fit_room_curve(past, lg)
+
+        # The curve depends on the league's shape and scoring too, and a
+        # commissioner can change them right up to the draft.
+        key = (league_id, lg.num_teams, lg.roster_positions, _adp_formats(lg))
+        # A day, because past auctions never change.
+        curve = room_curves.setdefault(key, BackgroundValue(
+            _load, f"past auctions of league {league_id}",
+            ttl_seconds=24 * 3600, retry_seconds=900))
+        # Shorter than the board's three-second poll, so requests never pile up.
+        return curve.get(wait=2.0)
 
     def _season_proj_anchor_for(season: int) -> _TTLCache:
         return season_proj_anchor_caches.setdefault(
@@ -1312,8 +1339,16 @@ def create_app() -> FastAPI:
 
         if state.draft_type == "auction":
             baseline = auction.baseline_prices(valued, lg)
+            # Mock drafts have no past seasons, and ESPN's aren't read.
+            curve = (_room_curve(league_id, lg)
+                     if provider != "espn" and not is_mock else None)
+            mix = None
+            if curve is not None:
+                mix = auction.mix_with_room(
+                    baseline, valued, _adp_means(adp_data, lg), curve, lg)
+                baseline = mix.prices
             board = board_mod.build_auction_board(
-                lg, state, valued, baseline, roster_id=roster_id, teams=teams)
+                lg, state, valued, baseline, roster_id=roster_id, teams=teams, mix=mix)
         else:
             from ffdo.engine import market
             from ffdo.engine import snake_plan as snake_plan_mod

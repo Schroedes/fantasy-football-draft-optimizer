@@ -303,6 +303,9 @@ body.board-mode {
 .nom-stat .label { font-size: 9.5px; }
 .nom-stat b { font-family: var(--font-mono); font-size: 15px; font-weight: 600; }
 .nom-stat .accent { color: var(--accent); }
+.nom-price-mix { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.nom-stat[hidden], .nom-price-mix[hidden], .room-note[hidden] { display: none; }
+.room-note { flex-shrink: 0; padding: 0 0 10px; font-size: 11.5px; color: var(--muted); }
 .nom-next-best { display: flex; flex-direction: column; gap: 4px; }
 .nom-next-best .label { font-size: 9.5px; color: var(--faint); text-transform: uppercase; letter-spacing: 1px; }
 .nom-next-best-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -376,6 +379,7 @@ tr.pos-TE td.pos-cell { color: var(--te); }
 tr.pos-DEF td.pos-cell { color: var(--def); }
 tr.pos-K td.pos-cell { color: var(--k); }
 td.adj-cell { font-weight: 600; color: var(--text); }
+td.bid-cell { font-weight: 600; color: var(--accent); }
 td.lineup-value-cell { font-weight: 600; color: var(--accent); }
 .survival-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .survival-bar-track { width: 52px; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }

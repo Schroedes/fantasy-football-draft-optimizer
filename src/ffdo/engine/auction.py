@@ -1,15 +1,31 @@
-"""Auction valuation: baseline dollars, live inflation, and max bid."""
+"""Auction valuation: baseline dollars, what the room usually pays, live inflation, and bids."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+import numpy as np
+from scipy.optimize import least_squares
+
 from ffdo.domain.constants import OFFENSE_POSITIONS
-from ffdo.domain.models import DraftState, ValuedPlayer
+from ffdo.domain.models import DraftState, PastAuction, ValuedPlayer
 from ffdo.engine.replacement import FLEX_ELIGIBILITY
 
 MIN_BID = 1
+
+# How far under the adjusted price to bid. See section 4 of
+# docs/research/optimizer-research-report.md.
+BID_DISCOUNT = 0.10
+
+# The room curve's scale and shape, as in scripts/research/pool_auction.py,
+# but fitted to dollars instead of log dollars -- see `fit_room_curve`.
+_CURVE_BUDGET = 200
+_CURVE_STARTERS = 96  # 12 teams with 8 starters each
+_CURVE_POSITIONS = ("QB", "RB", "TE")  # each against WR
+_LAST_ADP = 260.0  # beyond this, and for players without an ADP
+_ADP_GRID = np.arange(1.0, _LAST_ADP + 1)
 
 
 def baseline_prices(
@@ -35,6 +51,148 @@ def baseline_prices(
 
     return {pid: MIN_BID + max(0.0, vp.vor) * per_vor
             for pid, vp in valued.items()}
+
+
+def _curve_inputs(adp: Sequence[float | None], positions: Sequence[str],
+                  starters: Sequence[int]) -> np.ndarray:
+    """One row per player: a cubic in log ADP, plus a level and a slope for
+    each position. ADP counts relative to the league's starting spots."""
+    capped = np.clip([_LAST_ADP if a is None else a for a in adp], 1.0, _LAST_ADP)
+    log_adp = np.log(capped / np.asarray(starters, dtype=float) * _CURVE_STARTERS + 4)
+    columns = [np.ones(len(capped)), log_adp, log_adp ** 2, log_adp ** 3]
+    for position in _CURVE_POSITIONS:
+        is_position = np.array([p == position for p in positions], dtype=float)
+        columns += [is_position, is_position * log_adp]
+    return np.stack(columns, axis=1)
+
+
+def _offense_starters(starting_slots: Sequence[str], num_teams: int) -> int:
+    return num_teams * sum(1 for slot in starting_slots
+                           if slot in OFFENSE_POSITIONS or slot in FLEX_ELIGIBILITY)
+
+
+def _starts_two_quarterbacks(starting_slots: Sequence[str]) -> bool:
+    return sum(1 for slot in starting_slots
+               if slot == "QB" or "QB" in FLEX_ELIGIBILITY.get(slot, ())) >= 2
+
+
+@dataclass(frozen=True, slots=True)
+class RoomCurve:
+    """What a room usually pays at each ADP, learned from its past auctions."""
+    seasons: tuple[int, ...]
+    # Position -> dollars out of a $200 budget at each of `_ADP_GRID`.
+    dollars: Mapping[str, np.ndarray]
+
+    def price(self, adp: float | None, position: str) -> float:
+        return float(np.interp(_LAST_ADP if adp is None else adp,
+                               _ADP_GRID, self.dollars[position]))
+
+
+def fit_room_curve(past: Sequence[PastAuction], league) -> RoomCurve | None:
+    """The room's price curve, or None if no past auction is comparable.
+
+    Quarterbacks cost far more in leagues that can start two. A season that
+    differs from this one in that loses its quarterback sales, and its other
+    prices are rescaled to the money those positions get in seasons like this
+    one. Without any such season there is nothing to rescale to.
+    """
+    two_quarterbacks = _starts_two_quarterbacks(league.starting_slots)
+    alike, different = [], []
+    for auction in past:
+        # $1 of a $1000 budget is 20 cents here, but nobody can pay less than $1.
+        prices = np.maximum(
+            [s.amount * _CURVE_BUDGET / auction.budget for s in auction.sales], MIN_BID)
+        same = _starts_two_quarterbacks(auction.starting_slots) == two_quarterbacks
+        (alike if same else different).append((auction, prices))
+    if not alike:
+        return None
+
+    def others_money(auction: PastAuction, prices: np.ndarray) -> float:
+        """Dollars above the minimum per team, for everyone but quarterbacks."""
+        paid = sum(p - MIN_BID for s, p in zip(auction.sales, prices) if s.position != "QB")
+        return paid / auction.num_teams
+
+    different = [season for season in different if others_money(*season) > 0]
+    usual = float(np.mean([others_money(*season) for season in alike]))
+    adp, positions, starters, paid = [], [], [], []
+    for auction, prices in alike + different:
+        rescaled = _starts_two_quarterbacks(auction.starting_slots) != two_quarterbacks
+        factor = usual / others_money(auction, prices) if rescaled else 1.0
+        spots = _offense_starters(auction.starting_slots, auction.num_teams)
+        for sale, price in zip(auction.sales, prices):
+            if rescaled and sale.position == "QB":
+                continue
+            adp.append(sale.adp)
+            positions.append(sale.position)
+            starters.append(spots)
+            paid.append(MIN_BID + (price - MIN_BID) * factor)
+
+    inputs = _curve_inputs(adp, positions, starters)
+    target = np.array(paid) - MIN_BID
+
+    def above_minimum(weights: np.ndarray, at: np.ndarray) -> np.ndarray:
+        return np.exp(np.clip(at @ weights, -20.0, 10.0)) - 0.5
+
+    # Start from the easy fit, in log dollars, which misses by about $8 on the
+    # first few picks, then minimize the miss in dollars. The touch of ridge
+    # keeps a position nobody bought from breaking the solve.
+    start = np.linalg.solve(inputs.T @ inputs + 1e-3 * np.eye(inputs.shape[1]),
+                            inputs.T @ np.log(target + 0.5))
+    weights = least_squares(lambda w: above_minimum(w, inputs) - target, start).x
+
+    spots = _offense_starters(league.starting_slots, league.num_teams)
+    dollars = {}
+    for position in OFFENSE_POSITIONS:
+        curve = above_minimum(weights, _curve_inputs(
+            _ADP_GRID, [position] * len(_ADP_GRID), [spots] * len(_ADP_GRID)))
+        # Never beyond what the room has ever paid, and never cheaper for a
+        # better ADP: at the ends of the data a cubic can do either.
+        curve = MIN_BID + np.clip(curve, 0.0, target.max())
+        dollars[position] = np.maximum.accumulate(curve[::-1])[::-1]
+    return RoomCurve(
+        seasons=tuple(sorted(auction.season for auction, _ in alike + different)),
+        dollars=dollars)
+
+
+@dataclass(frozen=True, slots=True)
+class RoomMix:
+    """Prices halfway between our value and what the room usually pays."""
+    seasons: tuple[int, ...]
+    ours: Mapping[str, float]
+    room: Mapping[str, float]  # QBs, RBs, WRs and TEs only
+    prices: Mapping[str, float]
+
+
+def mix_with_room(
+    ours: Mapping[str, float],
+    valued: Mapping[str, ValuedPlayer],
+    adp: Mapping[str, float],
+    curve: RoomCurve,
+    league,
+) -> RoomMix:
+    """The room's curve is scaled so that the players who will be bought use up
+    its money, with $1 kept back for each kicker and defense. Those two keep
+    our price: the room's says nothing about them."""
+    raw = {pid: curve.price(adp.get(pid), vp.profile.position) - MIN_BID
+           for pid, vp in valued.items() if vp.profile.position in OFFENSE_POSITIONS}
+    total_slots = league.num_teams * league.roster_size
+    offense_slots = total_slots - league.num_teams * sum(
+        1 for slot in league.starting_slots
+        if slot not in OFFENSE_POSITIONS and slot not in FLEX_ELIGIBILITY)
+    spendable = league.num_teams * league.budget - total_slots * MIN_BID
+    bought = sum(sorted(raw.values(), reverse=True)[:offense_slots])
+    scale = spendable / bought if bought > 0 else 0.0
+    room = {pid: MIN_BID + dollars * scale for pid, dollars in raw.items()}
+    return RoomMix(
+        seasons=curve.seasons, ours=ours, room=room,
+        prices={pid: (price + room.get(pid, price)) / 2 for pid, price in ours.items()})
+
+
+def suggested_bid(adjusted: float, ceiling: int) -> int:
+    """The highest whole-dollar bid that is still 10% under the adjusted price,
+    counting only the dollars above the $1 minimum."""
+    under = MIN_BID + (adjusted - MIN_BID) * (1 - BID_DISCOUNT)
+    return min(ceiling, math.floor(round(under, 6)))
 
 
 def inflation_factor(
