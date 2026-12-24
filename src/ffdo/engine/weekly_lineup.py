@@ -1,7 +1,7 @@
 """This week's lineup value and optimal slot assignment.
 
-`weekly_value` scores a player's WEEKLY projection (not the rest-of-season
-blend `engine.ros_value` computes) and feeds it into the same
+`playable_points` scores a player's WEEKLY projection (not the rest-of-season
+blend `engine.ros_value` computes) and `weekly_value` feeds it into the same
 `engine.vor.compute` #2 already reuses unchanged, after EXCLUDING players
 who cannot play at all this week (on bye, or a hard-out injury status) --
 exclusion, not a zero score. #2's "value 0 now, might recover later"
@@ -47,15 +47,16 @@ from ffdo.engine.scoring import score_stats
 _NOT_PLAYING = INJURY_OUT_STATUSES | {"NA"}
 
 
-def weekly_value(
+def playable_points(
     player_ids: Iterable[str],
     league,
     *,
     weekly_points: Mapping[str, WeeklyProjection],
     profiles: Mapping[str, PlayerProfile],
     bye_teams: frozenset[str],
-) -> dict[str, ValuedPlayer]:
-    value_pts: dict[str, float] = {}
+) -> dict[str, float]:
+    """This week's projected points for those of `player_ids` who can play."""
+    points: dict[str, float] = {}
     for pid in player_ids:
         proj = weekly_points.get(pid)
         profile = profiles.get(pid)
@@ -63,8 +64,20 @@ def weekly_value(
             continue
         if profile.team in bye_teams or profile.injury_status in _NOT_PLAYING:
             continue
-        value_pts[pid] = score_stats(proj.stats, league.scoring_settings)
-    return vor.compute(value_pts, profiles, league)
+        points[pid] = score_stats(proj.stats, league.scoring_settings)
+    return points
+
+
+def weekly_value(
+    player_ids: Iterable[str],
+    league,
+    *,
+    points: Mapping[str, float],
+    profiles: Mapping[str, PlayerProfile],
+) -> dict[str, ValuedPlayer]:
+    """`points` are `playable_points`: whoever isn't in them can't play."""
+    return vor.compute(
+        {pid: points[pid] for pid in player_ids if pid in points}, profiles, league)
 
 
 def optimal_slots(

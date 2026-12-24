@@ -354,7 +354,13 @@ function renderLineup() {
     </div>`;
   }).join("");
 
-  return `${renderScratches(d.scratches)}<div class="lineup-header">${escapeHtml(header)}</div><div class="lineup-list">${rows}</div>`;
+  // Projections we raised, for the starters and suggestions they affect.
+  const news = new Map(d.diff.flatMap(row => [row.current, row.optimal, row.benched])
+    .filter(p => p && p.raised_by).map(p => [p.player_id, p]));
+  const notes = [...news.values()].map(p =>
+    `<div class="lineup-team">${escapeHtml(p.name)}'s projection is raised because ${escapeHtml(p.raised_by)} is out.</div>`).join("");
+
+  return `${renderScratches(d.scratches)}<div class="lineup-header">${escapeHtml(header)}</div><div class="lineup-list">${rows}</div>${notes}`;
 }
 
 async function openChopped() {

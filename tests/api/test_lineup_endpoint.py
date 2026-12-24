@@ -623,7 +623,7 @@ def test_lineup_uses_sleeper_alone_and_asks_espn_once_while_it_is_down(monkeypat
     rb_row = next(d for d in first.json()["diff"] if d["slot_label"] == "RB")
     assert rb_row["current"]["value"] == 10.5
     assert first.json()["diff"] == second.json()["diff"]
-    assert calls == [(2026, 10)]
+    assert calls == [(2026, 10), (2026, 9)]   # last week's, for `after_ruled_out`
 
 
 @pytest.mark.parametrize("answer", [
@@ -773,3 +773,69 @@ def test_lineup_espn_warns_about_a_scratched_starter(monkeypatch, tmp_path):
     monkeypatch.setattr("ffdo.ingest.espn.client.EspnClient", FakeEspn)
     body = TestClient(create_app()).get("/api/leagues/espn:E1:2026/lineup").json()
     assert [(s["player_id"], s["replacement"]) for s in body["scratches"]] == [("p_wr", None)]
+
+
+# p_star, the starting back, is ruled out. The feed hasn't raised his backup
+# yet, who still projects below p_other.
+_STAR_OUT_PLAYERS = {**_PLAYERS, **{
+    pid: {"first_name": "The", "last_name": name, "position": "RB", "team": team,
+          "age": 25, "years_exp": 3, "active": True}
+    for pid, name, team in (("p_star", "Star", "AAA"), ("p_backup", "Backup", "AAA"),
+                            ("p_other", "Other", "CCC"))}}
+
+
+def _rush(pid, yards, status=None):
+    return {"player_id": pid, "stats": {"rush_yd": yards} if yards else {},
+            "player": {"injury_status": status}}
+
+
+def _star_out(*, team_started=False, star_yards=0):
+    return {
+        f"{V1}/players/nfl": _STAR_OUT_PLAYERS,
+        f"{V1}/league/L1/rosters": [
+            {"roster_id": 1, "owner_id": "U1",
+             "players": ["p_qb", "p_star", "p_backup", "p_other", "p_wr"],
+             "starters": ["p_qb", "p_star", "p_wr"],
+             "settings": {"wins": 6, "losses": 3, "fpts": 1284, "fpts_decimal": 0,
+                          "fpts_against": 1244, "fpts_against_decimal": 0}}],
+        f"{PROJECTIONS}/2026/10": _WEEKLY_PROJ + [
+            _rush("p_star", star_yards, "Out"), _rush("p_backup", 60), _rush("p_other", 80)],
+        f"{PROJECTIONS}/2026/9": [
+            _rush("p_star", 150), _rush("p_backup", 55), _rush("p_other", 80)],
+        f"{SCHEDULE}/2026": [
+            {**_SCHEDULE_2026[0], "status": "in_game" if team_started else "pre_game"},
+            _SCHEDULE_2026[1]],
+    }
+
+
+def _star_out_page(monkeypatch, tmp_path, page, **over):
+    _seed(monkeypatch, tmp_path, _tracked(
+        roster_positions=("QB", "RB", "WR", "BN", "BN")), extra=_star_out(**over))
+    res = TestClient(create_app()).get(f"/api/leagues/sleeper:L1:2026/{page}")
+    assert res.status_code == 200
+    return res.json()
+
+
+def test_lineup_and_its_alert_start_the_backup_before_the_feed_raises_him(monkeypatch, tmp_path):
+    body = _star_out_page(monkeypatch, tmp_path, "lineup")
+    row = next(d for d in body["diff"] if d["slot_label"] == "RB")
+    assert (row["status"], row["optimal"]["name"], row["optimal"]["raised_by"]) == (
+        "suggested_swap", "The Backup", "The Star")
+    [scratch] = body["scratches"]
+    # 5.5 last week, and a third of the star's 15.
+    assert (scratch["replacement"]["name"], scratch["replacement"]["points"]) == (
+        "The Backup", pytest.approx(5.5 + 0.33 * 15, abs=0.06))
+
+
+def test_the_home_screen_names_the_same_replacement(monkeypatch, tmp_path):
+    lineup = _star_out_page(monkeypatch, tmp_path, "lineup")
+    home = _star_out_page(monkeypatch, tmp_path, "home-summary")
+    assert home["scratches"] == lineup["scratches"]
+    assert next(r for r in home["starters"] if r["slot_label"] == "RB")["swap_to"] == "The Backup"
+
+
+def test_a_starter_hurt_in_the_game_does_not_raise_his_backup(monkeypatch, tmp_path):
+    """He is ruled out for next week. The backup didn't have his job today."""
+    body = _star_out_page(monkeypatch, tmp_path, "lineup", team_started=True, star_yards=150)
+    assert not any(player and player["raised_by"] for d in body["diff"]
+                   for player in (d["current"], d["optimal"], d["benched"]))
