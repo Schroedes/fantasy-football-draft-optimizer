@@ -66,6 +66,24 @@ def test_has_latest_and_index(store):
     assert [r.slot for r in store.index(limit=1)] == ["b"]
 
 
+def test_the_latest_is_the_last_one_saved_even_if_the_clock_was_wrong(store):
+    store.save("adp", "a", "espn", 1, captured_at=T0 + timedelta(days=30))
+    store.save("adp", "b", "espn", 2, captured_at=T0)
+
+    assert store.latest("adp", "espn").payload == 2
+
+
+def test_bid_counts(store):
+    assert store.bid_counts() == {}
+    for draft_id, minute in (("D1", 0), ("D2", 1), ("D1", 2)):
+        store.add_bid(draft_id, player_id="p1", amount=1, offering_slot=1, nominating_slot=1,
+                      passed_slots=[], seen_at=T0 + timedelta(minutes=minute))
+
+    assert store.bid_counts() == {
+        "D1": (2, (T0 + timedelta(minutes=2)).isoformat()),
+        "D2": (1, (T0 + timedelta(minutes=1)).isoformat())}
+
+
 def test_first_save_wins(store):
     store.save("adp", "a", "espn", "first")
 

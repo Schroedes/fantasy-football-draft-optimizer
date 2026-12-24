@@ -49,6 +49,15 @@ def describe(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def is_recent(at: datetime | None, now: datetime, wait: timedelta) -> bool:
+    """Whether `at` is less than `wait` ago.
+
+    A time still to come is not: the clock was wrong when it was noted, as it can
+    be when the device has just started.
+    """
+    return at is not None and timedelta(0) <= now - at < wait
+
+
 def quietly(change: Callable[..., None], *args: Any, **kwargs: Any) -> None:
     """Update the list of problems. Failing to must not cost a recording."""
     try:
@@ -67,7 +76,7 @@ def _cached(store: RecordingStore, key: str, fetch: Callable[[], Any], now: date
     The value and its time are None when there has never been a copy.
     """
     value, at = store.cache_get(key) or (None, None)
-    if at is not None and now - at < fresh:
+    if is_recent(at, now, fresh):
         return value, at, None
     try:
         value = fetch()
@@ -88,7 +97,8 @@ def _state(store: RecordingStore, now: datetime) -> dict:
     problem = ("nfl_state", "nfl_state", "sleeper", "")
     if error is None and at == now:
         quietly(store.clear_problem, *problem)
-    elif error is not None and (at is None or now - at > _STATE_OVERDUE):
+    elif error is not None and (
+            at is None or not timedelta(0) <= now - at <= _STATE_OVERDUE):
         quietly(store.note, *problem, "failed", error, at=now)
     return state or {}
 
@@ -161,9 +171,9 @@ def check(store: RecordingStore, leagues: Sequence[TrackedLeague], now: datetime
             if key in saved:
                 continue
             problem = problems.get(key)
+            noted_at = None if problem is None else datetime.fromisoformat(problem.updated_at)
             if now < slot.closes:
-                if problem is None or (
-                        now - datetime.fromisoformat(problem.updated_at) >= _retry_after(slot)):
+                if not is_recent(noted_at, now, _retry_after(slot)):
                     due.append(job)
             elif (slot.opens >= max(started_at, tracked_at.get(job.league_key, started_at))
                   and (problem is None or problem.status != "missed")):

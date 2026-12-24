@@ -376,6 +376,41 @@ def test_scoreboard_down_uses_the_last_known_kickoffs(store, feeds, answer):
     assert {job.slot.name for job in check(store, [], OPEN)} == {SLOT}
 
 
+def test_a_clock_that_ran_ahead_does_not_stop_the_recorder(store, feeds):
+    """Right after a restart, the device can have the wrong time for a while."""
+    now = OPEN - timedelta(days=28)
+    feeds.kickoffs = {11: [], 12: [KICKOFF - timedelta(days=28)], 15: [], 16: [KICKOFF]}
+    feeds.sleeper_week = _http_error(503)
+    assert _run(store, check(store, [], OPEN), OPEN) == 1  # four weeks ahead
+    feeds.calls.clear()
+
+    jobs = check(store, [], now)
+
+    assert feeds.called("nfl_state") == [()]
+    assert {job.slot.name for job in jobs} == {"weekly:2026:w12:2026-11-29T18:00Z"}
+
+    # When that time really comes, what went wrong then is tried at once.
+    assert _keys(check(store, [], OPEN - MINUTE)) == [("weekly_projections", "sleeper", "")]
+
+
+def test_a_miss_noted_by_a_clock_that_ran_ahead_is_still_recorded(store, feeds):
+    check(store, [], KICKOFF + MINUTE)
+    assert SLOT in {key[1] for key in _missed(store)}
+
+    assert _run(store, check(store, [], OPEN), OPEN) == 2
+
+    assert SLOT not in {p.slot for p in store.problems()}
+
+
+def test_a_state_from_the_future_is_no_excuse_for_an_outage(store, feeds):
+    check(store, [], OPEN + timedelta(days=30))
+    feeds.nfl_state = _http_error(503)
+
+    check(store, [], OPEN)
+
+    assert "nfl_state" in {p.kind for p in store.problems()}
+
+
 # -- misses -----------------------------------------------------------------
 
 def test_closed_window_is_marked_missed_and_never_filled(store, feeds):

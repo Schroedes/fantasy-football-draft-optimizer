@@ -8,8 +8,10 @@ recorded as a snapshot.
 from __future__ import annotations
 
 import json
+import ssl
 import time
 from datetime import datetime, timezone
+from functools import cache
 from typing import Any
 from uuid import uuid4
 
@@ -31,8 +33,14 @@ class EmptySourceError(RuntimeError):
     """A source answered, but with nothing worth recording."""
 
 
+@cache
+def _ssl_context() -> ssl.SSLContext:
+    """The one httpx would make for each client, which costs far more than a request."""
+    return httpx.create_ssl_context()
+
+
 def fetch_json(url: str, headers: dict[str, str] | None = None) -> Any:
-    with httpx.Client(timeout=30) as client:
+    with httpx.Client(timeout=30, verify=_ssl_context()) as client:
         return get_json_with_retry(client, url, headers=headers, max_attempts=3,
                                    sleep=time.sleep)
 

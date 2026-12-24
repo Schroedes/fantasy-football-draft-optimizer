@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from datetime import datetime, timezone
 
 import httpx
@@ -72,6 +73,24 @@ def test_fetch_json_sends_the_headers_and_no_cookie(monkeypatch):
     assert _REAL_FETCH_JSON("https://example.test/a", {"X-Test": "1"}) == {"ok": True}
     assert seen[0].headers["X-Test"] == "1"
     assert "cookie" not in seen[0].headers
+
+
+def test_fetches_share_one_ssl_context(monkeypatch):
+    """Making one takes far longer than a request, and bids are polled every second."""
+    used = []
+    real_client = httpx.Client
+
+    def client(**kwargs):
+        used.append(kwargs["verify"])
+        return real_client(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={})), **kwargs)
+
+    monkeypatch.setattr(sources.httpx, "Client", client)
+    _REAL_FETCH_JSON("https://example.test/a")
+    _REAL_FETCH_JSON("https://example.test/b")
+
+    assert used[0] is used[1]
+    assert used[0].verify_mode == ssl.CERT_REQUIRED and used[0].check_hostname
 
 
 def test_nfl_state_converts_the_season_and_keeps_week_zero(serve):

@@ -58,6 +58,11 @@ def _stamp(at: datetime | None) -> str:
     return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
 
 
+def set_aside_files(path: Path) -> list[str]:
+    """The names of the damaged files that were replaced by the one at `path`."""
+    return sorted(file.name for file in path.parent.glob(f"{path.stem}.corrupt-*.sqlite"))
+
+
 def _is_damage(exc: sqlite3.DatabaseError) -> bool:
     # The low byte is the primary result code. An error raised by a wrapper has none.
     return getattr(exc, "sqlite_errorcode", 0) & 0xFF in _DAMAGED
@@ -195,6 +200,15 @@ class RecordingStore:
             conn.execute(f"DELETE FROM problems WHERE {_KEY}", key)
         return True
 
+    def save_change(self, kind: str, source: str, payload: Any, *, season: int,
+                    league_key: str, at: datetime) -> bool:
+        """Record `payload` under its time, unless it is the same as the last one."""
+        latest = self.latest(kind, source, league_key)
+        if latest is not None and latest.payload == scrub(payload):
+            return False
+        return self.save(kind, at.isoformat(timespec="microseconds"), source, payload,
+                         season=season, league_key=league_key, captured_at=at)
+
     def has(self, kind: str, slot: str, source: str, league_key: str = "") -> bool:
         with self._open() as conn:
             return conn.execute(f"SELECT 1 FROM recordings WHERE {_KEY}",
@@ -217,12 +231,13 @@ class RecordingStore:
         return list(self._readable(rows))
 
     def latest(self, kind: str, source: str, league_key: str = "") -> Recording | None:
-        """The newest recording that can still be read."""
+        """The last recording saved that can still be read."""
         with self._open() as conn:
-            # Sorting a join would pull every matching payload into memory first.
+            # Not by date, because the clock can have been wrong. And sorting a join
+            # would pull every matching payload into memory first.
             rows = conn.execute(
                 "SELECT * FROM recordings WHERE kind = ? AND source = ? AND league_key = ? "
-                "ORDER BY captured_at DESC, rowid DESC",
+                "ORDER BY rowid DESC",
                 (kind, source, league_key),
             ).fetchall()
             for row in rows:
@@ -330,6 +345,13 @@ class RecordingStore:
                 (draft_id,),
             ).fetchall()
         return [dict(row) | {"passed_slots": json.loads(row["passed_slots"])} for row in rows]
+
+    def bid_counts(self) -> dict[str, tuple[int, str]]:
+        """For each draft with bids, how many there are and when the last one was seen."""
+        with self._open() as conn:
+            rows = conn.execute(
+                "SELECT draft_id, COUNT(*), MAX(seen_at) FROM bids GROUP BY draft_id").fetchall()
+        return {draft_id: (count, last) for draft_id, count, last in rows}
 
     # -- download ----------------------------------------------------------
 
