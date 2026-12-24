@@ -44,6 +44,12 @@ _LINEUP_LEDGER = LineupLedger(Path("data") / "ffdo.db")
 _TRADE_LEDGER = TradeLedger(Path("data") / "ffdo.db")
 _WAIVER_LEDGER = WaiverLedger(Path("data") / "ffdo.db")
 _DRAFT_PICK_LEDGER = DraftPickLedger(Path("data") / "ffdo.db")
+
+# What fetching and parsing an optional feed raises when the provider is down
+# or answers with something other than the expected JSON.
+_FEED_ERRORS = (httpx.HTTPError, RuntimeError, ValueError, KeyError,
+                TypeError, AttributeError)
+
 # In-memory only, per draft_id -- the last known live simulate_survival()
 # estimate for each player while they were still available. A player who
 # gets drafted between two polls drops out of the NEXT poll's `survival`
@@ -224,11 +230,15 @@ class _TTLCache:
         self._now: Callable[[], float] = time.monotonic
 
     def get(self, loader: Callable[[], Any]) -> Any:
-        now = self._now()
-        if self._value is None or (now - self._fetched_at) > self._ttl:
+        if not self.is_fresh():
+            now = self._now()
             self._value = loader()
             self._fetched_at = now
         return self._value
+
+    def is_fresh(self) -> bool:
+        """True if a value is cached and still within its TTL."""
+        return self._value is not None and (self._now() - self._fetched_at) <= self._ttl
 
     def has_value(self) -> bool:
         """True if a value is already cached -- never triggers a fetch."""
@@ -281,14 +291,14 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     from ffdo.api import board as board_mod
+    from ffdo.api import player_values as player_values_mod
     from ffdo.domain import models as models_mod
     from ffdo.domain.constants import (
-        DYNASTY_AGE_CURVE, FAAB_BID_CURVE, PICK_VALUE_CURVE, SEASON_LENGTH)
+        FAAB_BID_CURVE, PICK_VALUE_CURVE)
     from ffdo.domain.models import DraftPickAsset
     from ffdo.engine import auction, scoring, vor
     from ffdo.engine import pick_value as pick_value_mod
     from ffdo.engine import power_ranking as power_ranking_mod
-    from ffdo.engine import ros_value as ros_value_mod
     from ffdo.engine import roster_needs as roster_needs_mod
     from ffdo.engine import scorecard as scorecard_mod
     from ffdo.engine import trade_value as trade_value_mod
@@ -318,6 +328,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest.espn import rosters as espn_rosters_mod
     from ffdo.ingest.espn import teams as espn_teams_mod
     from ffdo.ingest.espn import transactions as espn_transactions_mod
+    from ffdo.ingest.espn import weekly_projections as espn_weekly_mod
     from ffdo.ingest.sleeper import historical_weekly_stats as historical_weekly_stats_mod
     from ffdo.ingest.sleeper import player_history as player_history_mod
     from ffdo.ingest.sleeper import traded_picks as traded_picks_mod
@@ -373,6 +384,7 @@ def create_app() -> FastAPI:
     # season view re-opened every few minutes to stay accurate.
     roster_count_caches: dict[str, _TTLCache] = {}
     weekly_proj_caches: dict[tuple[int, int], _TTLCache] = {}
+    espn_weekly_caches: dict[tuple[int, int], _TTLCache] = {}
     # A short TTL, not the 900s the other weekly-scoped cache above uses:
     # `schedule_mod.week_games` fetches Sleeper's ENTIRE season schedule
     # (unofficial, undocumented) and filters to this week client-side, so
@@ -383,6 +395,11 @@ def create_app() -> FastAPI:
     # to get right.
     schedule_caches: dict[tuple[int, int], _TTLCache] = {}
     player_history_caches: dict[int, _TTLCache] = {}
+    # Keyed by (season, through_week) and holding raw stats, so every league
+    # in that season shares them and scores them with its own settings.
+    season_to_date_caches: dict[tuple[int, int], _TTLCache] = {}
+    # Stats fetches that failed recently -- see `_load_or_last_copy`.
+    stats_failure_caches: dict[tuple, _TTLCache] = {}
     actuals_caches: dict[tuple[str, int], _TTLCache] = {}
     waiver_claims_caches: dict[tuple[str, int], _TTLCache] = {}
     # An hour, though the schedule rarely changes: the fallback table is
@@ -401,6 +418,56 @@ def create_app() -> FastAPI:
     def _weekly_proj_cache_for(season: int, week: int) -> _TTLCache:
         return weekly_proj_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
 
+    def _espn_weekly_cache_for(season: int, week: int) -> _TTLCache:
+        return espn_weekly_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
+
+    def _weekly_projections(
+        sleeper: client_mod.SleeperClient, nfl, *,
+        espn_id_index: dict, profiles: dict,
+    ) -> dict[str, models_mod.WeeklyProjection]:
+        """This week's projections: Sleeper's averaged with ESPN's, or
+        whichever one answers. Raises `RuntimeError` if neither does.
+
+        The result is cached even when a source failed. ESPN's answer is also
+        cached on its own, failure included: with both sources down there is
+        no result to keep, and ESPN must not be waited for on every page load.
+        """
+        def _load_espn() -> dict[str, models_mod.WeeklyProjection]:
+            log = logging.getLogger("ffdo.api")
+            try:
+                projected = espn_weekly_mod.parse(
+                    espn_weekly_mod.fetch(nfl.season, nfl.week), nfl.season, nfl.week,
+                    espn_id_index=espn_id_index, profiles=profiles)
+            except _FEED_ERRORS as exc:
+                log.warning("weekly projections: ESPN failed for week %s (%s)",
+                            nfl.week, exc)
+                return {}
+            if not projected:
+                log.warning("weekly projections: ESPN had no usable projections "
+                            "for week %s", nfl.week)
+            return projected
+
+        def _load() -> dict[str, models_mod.WeeklyProjection]:
+            log = logging.getLogger("ffdo.api")
+            from_sleeper, sleeper_error = {}, None
+            try:
+                from_sleeper = weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week)
+            except _FEED_ERRORS as exc:
+                sleeper_error = exc
+                log.warning("weekly projections: Sleeper failed for week %s (%s)",
+                            nfl.week, exc)
+
+            from_espn = _espn_weekly_cache_for(nfl.season, nfl.week).get(_load_espn)
+            if sleeper_error is not None and not from_espn:
+                # Callers turn this into a 502. They don't catch everything a
+                # malformed answer raises.
+                raise RuntimeError(
+                    f"no weekly projections for week {nfl.week}") from sleeper_error
+            return proj_mod.average_weekly(
+                from_sleeper, from_espn, stat_keys=espn_weekly_mod.STAT_KEYS.values())
+
+        return _weekly_proj_cache_for(nfl.season, nfl.week).get(_load)
+
     def _schedule_cache_for(season: int, week: int) -> _TTLCache:
         return schedule_caches.setdefault((season, week), _TTLCache(ttl_seconds=60))
 
@@ -417,6 +484,27 @@ def create_app() -> FastAPI:
         # A week, not the hour/day TTLs used elsewhere in this file --
         # finished-season stats never change, so this can cache far longer.
         return player_history_caches.setdefault(season, _TTLCache(ttl_seconds=7 * 24 * 3600))
+
+    def _season_to_date_cache_for(season: int, through_week: int) -> _TTLCache:
+        return season_to_date_caches.setdefault(
+            (season, through_week), _TTLCache(ttl_seconds=3600))
+
+    def _load_or_last_copy(
+        key: tuple, load: Callable[[], Any], last_copy: Callable[[], Any], warning: str,
+    ) -> Any:
+        """`load()`, or `last_copy()` if the provider is down or its answer is
+        malformed. `last_copy` returns what was fetched before, however old,
+        or `None`. A failure is logged and remembered for 15 minutes, during
+        which `load` isn't called: the retry backoff would otherwise slow every
+        page load."""
+        failed = stats_failure_caches.setdefault(key, _TTLCache(ttl_seconds=900))
+        if not failed.is_fresh():
+            try:
+                return load()
+            except _FEED_ERRORS as exc:
+                logging.getLogger("ffdo.api").warning("%s (%s)", warning, exc)
+                failed.get(lambda: True)
+        return last_copy()
 
     def _espn_player_pool_cache_for(season: int) -> _TTLCache:
         return espn_player_pool_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -482,6 +570,72 @@ def create_app() -> FastAPI:
                 "&position[]=WR&position[]=TE&position[]=DEF&position[]=K")
             proj, _adp = proj_mod.parse(raw, season, allow_contaminated=True)
             return proj
+
+    def _past_season_stats(sleeper: client_mod.SleeperClient, lg: TrackedLeague):
+        """Every finished season's stat lines since 2021, for dynasty injury
+        history. `None` for other formats, and when any season can't be
+        fetched and never was: values then go without injury history rather
+        than with part of it."""
+        if lg.resolved_format != "dynasty":
+            return None
+        caches = {season: _player_history_cache_for(season)
+                  for season in range(2021, lg.season)}
+
+        def _load() -> dict:
+            return {
+                season: cache.get(
+                    lambda season=season: player_history_mod.fetch_season(sleeper, season))
+                for season, cache in caches.items()
+            }
+
+        def _last_copy() -> dict | None:
+            if not all(cache.has_value() for cache in caches.values()):
+                return None
+            return {season: cache.value for season, cache in caches.items()}
+
+        return _load_or_last_copy(
+            ("past seasons", lg.season), _load, _last_copy,
+            f"past-season stats fetch failed for {lg.league_key} -- "
+            "using the last copy, or no injury history if there is none")
+
+    def _points_so_far(
+        lg: TrackedLeague, through_week: int, league_points: dict[str, float],
+    ) -> dict[str, float]:
+        """Every player's points after `through_week` weeks, for valuation:
+        `league_points` only covers rostered players, and in a Sleeper league
+        only the weeks somebody rostered them.
+
+        In a Sleeper league the weekly stats win, and the league's number
+        fills in for a player missing from them. In an ESPN league ESPN's
+        number wins, because our ESPN scoring table is incomplete for kickers
+        and defenses. If the stats were never fetched it is `league_points`
+        alone."""
+        if through_week == 0:
+            return league_points
+
+        def _fetch() -> dict[str, dict[str, float]]:
+            # Its own client: the ESPN pages only learn the week after
+            # closing theirs.
+            sleeper = client_mod.SleeperClient()
+            try:
+                return historical_weekly_stats_mod.season_to_date(
+                    sleeper, lg.season, through_week)
+            finally:
+                sleeper.close()
+
+        cache = _season_to_date_cache_for(lg.season, through_week)
+        stats = _load_or_last_copy(
+            ("season to date", lg.season, through_week),
+            lambda: cache.get(_fetch), lambda: cache.value,
+            f"weekly stats fetch failed for {lg.season} -- using the last copy, "
+            "or only the league's own points if there is none")
+        if stats is None:
+            return league_points
+        scored = {pid: scoring.score_stats(line, lg.scoring_settings)
+                  for pid, line in stats.items()}
+        if lg.provider == "espn":
+            return {**scored, **league_points}
+        return {**league_points, **scored}
 
     def _load_teams(sleeper: client_mod.SleeperClient, league_id: str):
         return teams_mod.parse(
@@ -1148,12 +1302,6 @@ def create_app() -> FastAPI:
         board["is_mock"] = is_mock
         return board
 
-    def _season_weeks(season: int) -> int:
-        """Regular-season length. The NFL moved 17 -> 18 games in 2024, so a
-        pace projection must normalize against the right number or every
-        season before 2024 reads ~6% high."""
-        return SEASON_LENGTH.get(season, 18)
-
     def _through_week(nfl) -> int:
         """The last week whose actual points are final.
 
@@ -1162,7 +1310,7 @@ def create_app() -> FastAPI:
         low mid-week and then jump on Tuesday. Preseason has no scored weeks
         at all, and once the regular season is over every week counts."""
         if nfl.complete:
-            return _season_weeks(nfl.season)
+            return player_values_mod.season_weeks(nfl.season)
         if nfl.season_type == "pre":
             return 0
         return max(0, nfl.week - 1)
@@ -1293,25 +1441,19 @@ def create_app() -> FastAPI:
         return out
 
     def _assemble_season(lg, nfl, through_week, rosters, profiles, proj_anchor,
-                         actuals, standings_rank, capital, history) -> dict:
+                         actuals, standings_rank, capital, season_stats) -> dict:
         """The one payload builder both providers end in. Everything above
         this point is provider-specific fetching; everything from here down
         is the same code for Sleeper and ESPN, because both branches have
         already normalized to `RosterEntry` + Sleeper player ids."""
-        all_pids = {pid for r in rosters for pid in r.player_ids}
         # THE FROZEN SEAM (see engine/ros_value.py): sub-project #4 swaps the
-        # body of `roster_value` for a real multi-year model and keeps this
-        # exact call shape. Nothing here may reach inside it.
-        valued = ros_value_mod.roster_value(
-            all_pids, lg,
-            resolved_format=lg.resolved_format,
-            season_proj=proj_anchor,
-            profiles=profiles,
-            actuals=actuals,
-            weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season),
-            history=history,
-            age_curve=DYNASTY_AGE_CURVE if history is not None else None)
+        # body of `roster_value` for a real multi-year model and keeps its
+        # call shape (reached through `player_values`). Nothing here may reach
+        # inside it.
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         # Warms the `needs_attention` signal the `/api/leagues` switcher
         # reads -- best-effort and side-effect-only: this endpoint's own
@@ -1392,18 +1534,7 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
-            # Fetched here, while `sleeper` is still open -- ESPN's own
-            # rosters (and thus the player ids `history_for` needs to filter
-            # to) aren't known until later in this function, but the raw
-            # per-season stat lines are cacheable and player-agnostic, so
-            # there's no reason to defer the fetch itself, only the filter.
-            season_stats = None
-            if lg.resolved_format == "dynasty":
-                season_stats = {
-                    season: _player_history_cache_for(season).get(
-                        lambda season=season: player_history_mod.fetch_season(sleeper, season))
-                    for season in range(2021, lg.season)
-                }
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             # `RuntimeError` for the same exhausted-retry reason as
             # `_sleeper_discover`'s arm -- ffdo.ingest.http raises a plain
@@ -1440,15 +1571,9 @@ def create_app() -> FastAPI:
         # capital panel is absent for ESPN leagues of every format -- an
         # honest gap rather than an implicit-ownership table that would be
         # silently wrong the moment anyone traded a pick.
-        # `history_for` is a pure reshaping step, so it's computed here, now
-        # that ESPN's own roster player-ids are finally known, rather than
-        # up where `season_stats` was fetched (`sleeper` is closed by now).
-        history = None
-        if season_stats is not None:
-            all_pids_for_history = {pid for r in rosters for pid in r.player_ids}
-            history = player_history_mod.history_for(all_pids_for_history, season_stats)
         return _assemble_season(lg, nfl, through_week, rosters, profiles,
-                                proj_anchor, actuals, _standings_rank(rosters), None, history)
+                                proj_anchor, actuals, _standings_rank(rosters), None,
+                                season_stats)
 
     @app.get("/api/leagues/{league_key}/season")
     def get_season(league_key: str) -> dict:
@@ -1501,15 +1626,7 @@ def create_app() -> FastAPI:
                         "season: traded-picks fetch failed for %s, "
                         "draft_capital omitted", lg.league_key)
 
-            history = None
-            if lg.resolved_format == "dynasty":
-                season_stats = {
-                    season: _player_history_cache_for(season).get(
-                        lambda season=season: player_history_mod.fetch_season(sleeper, season))
-                    for season in range(2021, lg.season)
-                }
-                all_pids_for_history = {pid for r in rosters for pid in r.player_ids}
-                history = player_history_mod.history_for(all_pids_for_history, season_stats)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             # Both halves are load-bearing: `ffdo.ingest.http.
             # get_json_with_retry` raises a plain `RuntimeError` once retries
@@ -1523,25 +1640,25 @@ def create_app() -> FastAPI:
 
         return _assemble_season(lg, nfl, through_week, rosters, profiles,
                                 proj_anchor, actuals, _standings_rank(rosters),
-                                capital, history)
+                                capital, season_stats)
 
     def _lineup_espn(lg: TrackedLeague) -> dict:
         """ESPN's weekly-lineup view. Roster identity (who's on the team,
         who's currently starting) comes from ESPN's own feed, crosswalked
-        to Sleeper ids -- but weekly projections and the schedule/lock
-        feed are Sleeper-sourced regardless of provider, same posture as
-        #2's valuation inputs (no ESPN equivalent exists). ESPN doesn't
-        hand back a pre-ordered starters array the way Sleeper does, so
-        `espn_rosters_mod.slot_aligned_starters` rebuilds that alignment
-        from each roster entry's own `lineupSlotId`."""
+        to Sleeper ids -- while weekly projections (`_weekly_projections`)
+        and the Sleeper schedule/lock feed are the same for either
+        provider. ESPN doesn't hand back a pre-ordered starters array the
+        way Sleeper does, so `espn_rosters_mod.slot_aligned_starters`
+        rebuilds that alignment from each roster entry's own
+        `lineupSlotId`."""
         cred = _require_espn_credential("the weekly lineup")
 
         sleeper = client_mod.SleeperClient()
         try:
             nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
-            weekly_proj = _weekly_proj_cache_for(nfl.season, nfl.week).get(
-                lambda: weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week))
+            weekly_proj = _weekly_projections(
+                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -1641,10 +1758,9 @@ def create_app() -> FastAPI:
     def get_lineup(league_key: str) -> dict:
         """This week's optimal-lineup recommendation vs. your actual
         current starters, lock-aware. Weekly projections and the
-        schedule/lock feed are Sleeper-sourced regardless of provider (no
-        ESPN equivalent exists) -- `_lineup_espn` still builds a real
-        recommendation for ESPN leagues by crosswalking ESPN's own
-        roster/starters onto those Sleeper-sourced values.
+        schedule/lock feed are the same for either provider --
+        `_lineup_espn` builds its recommendation by crosswalking ESPN's own
+        roster/starters onto them.
         """
         lg = _load_league(league_key)
         if lg.provider == "espn":
@@ -1663,12 +1779,12 @@ def create_app() -> FastAPI:
                     "ledger": None,
                 }
 
-            profiles, _espn_id_index = players_cache.get(lambda: _load_players(sleeper))
+            profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             rosters = rosters_mod.fetch(sleeper, lg.provider_league_id)
             current_starters = rosters_mod.raw_starters(
                 sleeper, lg.provider_league_id, lg.roster_id)
-            weekly_proj = _weekly_proj_cache_for(nfl.season, nfl.week).get(
-                lambda: weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week))
+            weekly_proj = _weekly_projections(
+                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
 
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
@@ -1748,9 +1864,7 @@ def create_app() -> FastAPI:
         """Rosters + valuation for an ESPN league, crosswalked to Sleeper
         player ids -- the same fetch `_lineup_espn`/`_waivers_espn` each
         already repeat independently, matching this file's established
-        no-shared-fetch-across-endpoints convention. No dynasty age-curve
-        history (matches `_load_trade_targets_context`'s precedent for
-        this weight of computation)."""
+        no-shared-fetch-across-endpoints convention."""
         cred = _require_espn_credential("trades")
 
         sleeper = client_mod.SleeperClient()
@@ -1758,6 +1872,7 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -1785,11 +1900,10 @@ def create_app() -> FastAPI:
 
         through_week = _through_week(nfl)
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
-        all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = ros_value_mod.roster_value(
-            all_pids, lg, resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
         return rosters, valued, profiles
 
     def _evaluate_trade_espn(lg: TrackedLeague, payload: dict) -> dict:
@@ -1872,16 +1986,16 @@ def create_app() -> FastAPI:
             rosters = rosters_mod.fetch(sleeper, lg.provider_league_id)
             through_week = _through_week(nfl)
             actuals = actuals_mod.points_so_far(sleeper, lg.provider_league_id, through_week)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = ros_value_mod.roster_value(
-            all_pids, lg, resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         side_a = payload.get("side_a") or {}
         side_b = payload.get("side_b") or {}
@@ -2017,16 +2131,16 @@ def create_app() -> FastAPI:
                     logging.getLogger("ffdo.api").warning(
                         "trade-builder: traded-picks fetch failed for %s, picks omitted",
                         lg.league_key)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = ros_value_mod.roster_value(
-            all_pids, lg, resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         picks_by_owner: dict[int, list] = {}
         if capital:
@@ -2108,16 +2222,16 @@ def create_app() -> FastAPI:
                     logging.getLogger("ffdo.api").warning(
                         "trade-targets: traded-picks fetch failed for %s, picks omitted",
                         lg.league_key)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError):
             return None
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = ros_value_mod.roster_value(
-            all_pids, lg, resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
         free_agent_ids = waiver_value_mod.free_agents(set(profiles.keys()), rosters)
 
         return rosters, valued, profiles, free_agent_ids, your_picks
@@ -2171,8 +2285,8 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
-            weekly_proj = _weekly_proj_cache_for(nfl_now.season, nfl_now.week).get(
-                lambda: weekly_projections_mod.fetch(sleeper, nfl_now.season, nfl_now.week))
+            weekly_proj = _weekly_projections(
+                sleeper, nfl_now, espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl_now.season, nfl_now.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl_now.season, nfl_now.week))
@@ -2181,6 +2295,7 @@ def create_app() -> FastAPI:
                     "home-summary: schedule fetch failed for %s week %s (%s) -- "
                     "treating nothing as locked", lg.league_key, nfl_now.week, exc)
                 games = []
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -2232,10 +2347,10 @@ def create_app() -> FastAPI:
         through_week = _through_week(nfl)
         actuals = espn_actuals_mod.points_so_far(mroster_raw, cw, lg.season, through_week)
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = ros_value_mod.roster_value(
-            all_pids, lg, resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         standings_rank = _standings_rank(rosters)
         power_rows = power_ranking_mod.rank(
@@ -2337,8 +2452,9 @@ def create_app() -> FastAPI:
             nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
             current_starters = rosters_mod.raw_starters(
                 sleeper, lg.provider_league_id, lg.roster_id)
-            weekly_proj = _weekly_proj_cache_for(nfl.season, nfl.week).get(
-                lambda: weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week))
+            _profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
+            weekly_proj = _weekly_projections(
+                sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
             try:
                 games = _schedule_cache_for(nfl.season, nfl.week).get(
                     lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
@@ -2372,7 +2488,8 @@ def create_app() -> FastAPI:
                     budgets = waivers_mod.remaining_budget(claims, waiver_budget=waiver_budget)
                     your_remaining = budgets.get(lg.roster_id, waiver_budget)
                 waiver_recs = waiver_value_mod.recommend_adds(
-                    free_agent_ids, you.player_ids, valued, profiles, lg,
+                    free_agent_ids, waiver_value_mod.droppable_player_ids(you),
+                    valued, profiles, lg,
                     FAAB_BID_CURVE if is_faab else None, your_remaining)
                 waiver_recs_count = len(waiver_recs)
             except (httpx.HTTPError, RuntimeError):
@@ -2562,16 +2679,16 @@ def create_app() -> FastAPI:
             actuals = actuals_mod.points_so_far(sleeper, lg.provider_league_id, through_week)
             real_trades = transactions_mod.fetch_trades(
                 sleeper, lg.provider_league_id, season=lg.season, through_week=nfl.week)
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
         finally:
             sleeper.close()
 
-        all_pids = {pid for r in rosters for pid in r.player_ids}
-        valued = ros_value_mod.roster_value(
-            all_pids, lg, resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         # A trade can be years old -- a player long since dropped/traded
         # again has no live roster to be found on, but still has a Sleeper
@@ -2601,6 +2718,8 @@ def create_app() -> FastAPI:
             evaluation = trade_value_mod.evaluate_trade(
                 side_a, side_b, valued_players=valued, pick_curve=PICK_VALUE_CURVE,
                 current_season=lg.season, round_size=lg.num_teams)
+            # The league's own points, not `_points_so_far`: the scorecard
+            # compares the ledger against league points.
             banked_a = {pid: actuals.get(pid, 0.0) for pid in trade.roster_a_gets}
             banked_b = {pid: actuals.get(pid, 0.0) for pid in trade.roster_b_gets}
             _TRADE_LEDGER.record_if_absent(
@@ -2658,6 +2777,7 @@ def create_app() -> FastAPI:
             profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
+            season_stats = _past_season_stats(sleeper, lg)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -2701,20 +2821,17 @@ def create_app() -> FastAPI:
         if you is None:
             return {"remaining_budget": waiver_budget, "recommendations": []}
 
-        # The ESPN player pool (crosswalked), not the full Sleeper
-        # universe `_load_trade_targets_context` uses for Sleeper --
-        # ESPN's own free-agent pool is scoped to whoever ESPN's league
-        # itself doesn't have owned, which the crosswalk's key set already
-        # reflects.
+        # Only players in the ESPN player pool (crosswalked) can be
+        # recommended, not the full Sleeper universe the Sleeper branch
+        # uses. This limits who can be added, not who is valued.
         all_player_ids = set(cw.espn_to_sleeper.values())
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
-        valued = ros_value_mod.roster_value(
-            set(you.player_ids) | free_agent_ids, lg,
-            resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
@@ -2797,6 +2914,7 @@ def create_app() -> FastAPI:
                 if lg.roster_id is not None else [])
 
             all_player_ids = set(profiles)
+            season_stats = _past_season_stats(sleeper, lg)
         except HTTPException:
             raise
         except (httpx.HTTPError, RuntimeError) as exc:
@@ -2811,11 +2929,10 @@ def create_app() -> FastAPI:
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
-        valued = ros_value_mod.roster_value(
-            set(you.player_ids) | free_agent_ids, lg,
-            resolved_format=lg.resolved_format, season_proj=proj_anchor,
-            profiles=profiles, actuals=actuals, weeks_played=through_week,
-            season_weeks=_season_weeks(lg.season))
+        valued = player_values_mod.rest_of_season_values(
+            lg, season_proj=proj_anchor, profiles=profiles,
+            actuals=_points_so_far(lg, through_week, actuals),
+            through_week=through_week, season_stats=season_stats)
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,

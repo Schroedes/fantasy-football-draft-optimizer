@@ -1,5 +1,9 @@
 """`GET /api/leagues/{league_key}/lineup` -- this week's optimal-lineup diff."""
 
+import json
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from ffdo.api import app as app_mod
@@ -37,6 +41,7 @@ def _recording_client(extra=None):
         f"{V1}/players/nfl": _PLAYERS,
         f"{PROJECTIONS}/2026/10": _WEEKLY_PROJ,
         f"{SCHEDULE}/2026": _SCHEDULE_2026,
+        f"{V1}/stats/nfl/regular/": {},   # no weekly stats
     }
     resp.update(extra or {})
 
@@ -92,10 +97,9 @@ _ESPN_LINEUP_PLAYER_POOL_RAW = [
 
 
 def test_lineup_espn_builds_a_real_recommendation_from_crosswalked_rosters(monkeypatch, tmp_path):
-    """ESPN has no weekly-projections/schedule feed of its own, but the
-    lineup endpoint still produces a real recommendation for an ESPN
-    league by crosswalking its roster onto Sleeper's provider-agnostic
-    weekly-projections and schedule feeds -- confirms the full ESPN wiring
+    """The lineup endpoint produces a real recommendation for an ESPN
+    league by crosswalking its roster onto the provider-agnostic weekly
+    projections and Sleeper's schedule feed -- confirms the full ESPN wiring
     end to end, not just that it no longer 400s."""
     store = LeagueStore(tmp_path / "ffdo.db")
     store.upsert(_tracked(
@@ -528,3 +532,158 @@ def test_lineup_espn_ledger_saves_the_swaps_shown(monkeypatch, tmp_path):
     flex = card["starters"][2]
     assert (flex["swap_to"], flex["benched"]) == ("W R", "R B2")
     assert [(m["name"], m["to_slot"]) for m in flex["moves"]] == [("R B", "RB")]
+
+
+def _espn_entry(name, position_id, stats):
+    return {"player": {
+        "id": name, "fullName": name, "defaultPositionId": position_id, "proTeamId": 1,
+        "stats": [{"statSourceId": 1, "statSplitTypeId": 1, "seasonId": 2026,
+                   "scoringPeriodId": 10, "stats": stats}]}}
+
+
+def _espn_weekly(monkeypatch, players):
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch",
+                        lambda season, week: players)
+
+
+_OUTAGE = RuntimeError("GET ... failed after 4 attempts")
+
+
+def _without_sleeper_weekly_projections(monkeypatch, answer=_OUTAGE):
+    """Sleeper's weekly projections give `answer`, or raise it if it is an
+    error. Everything else on Sleeper still answers."""
+    base = _recording_client()
+
+    class _C(base):
+        def get_json(self, url, *a, **k):
+            if f"{PROJECTIONS}/2026/10" in url:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return super().get_json(url, *a, **k)
+
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _C)
+
+
+def test_lineup_averages_espns_projections_with_sleepers(monkeypatch, tmp_path):
+    # Sleeper alone has the starter p_wr (22.5) well ahead of p_wr2. ESPN
+    # has it the other way round by more, so the average does too.
+    extended_players = {**_PLAYERS, "p_wr2": {
+        "first_name": "W", "last_name": "R2", "position": "WR", "team": "AAA",
+        "age": 23, "years_exp": 1, "active": True,
+    }}
+    custom_rosters = [
+        {"roster_id": 1, "owner_id": "U1",
+         "players": ["p_qb", "p_rb", "p_wr", "p_wr2"],
+         "starters": ["p_qb", "p_rb", "p_wr"],
+         "settings": {"wins": 6, "losses": 3, "fpts": 1284, "fpts_against": 1244}},
+    ]
+    extended_proj = _WEEKLY_PROJ + [
+        {"player_id": "p_wr2", "stats": {"rec": 5.0, "rec_yd": 60.0}},
+    ]
+    _seed(monkeypatch, tmp_path, _tracked(
+        roster_positions=("QB", "RB", "WR", "BN", "BN")), extra={
+        f"{V1}/league/L1/rosters": custom_rosters,
+        f"{V1}/players/nfl": extended_players,
+        f"{PROJECTIONS}/2026/10": extended_proj,
+    })
+
+    def _wr_row():
+        body = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup").json()
+        return next(d for d in body["diff"] if d["slot_label"] == "WR")
+
+    assert _wr_row()["status"] == "match"
+
+    _espn_weekly(monkeypatch, [
+        _espn_entry("W R", 3, {"53": 1.0, "42": 5.0}),
+        _espn_entry("W R2", 3, {"53": 10.0, "42": 150.0, "43": 2.0}),
+    ])
+    row = _wr_row()
+    assert row["status"] == "suggested_swap"
+    assert row["current"]["player_id"] == "p_wr"
+    assert row["optimal"]["player_id"] == "p_wr2"
+
+
+def test_lineup_uses_sleeper_alone_and_asks_espn_once_while_it_is_down(monkeypatch, tmp_path):
+    calls = []
+
+    def _down(season, week):
+        calls.append((season, week))
+        raise httpx.ConnectError("ESPN is down")
+
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
+    _seed(monkeypatch, tmp_path, _tracked())
+    client = TestClient(create_app())
+
+    first = client.get("/api/leagues/sleeper:L1:2026/lineup")
+    second = client.get("/api/leagues/sleeper:L1:2026/lineup")
+
+    assert first.status_code == second.status_code == 200
+    # Sleeper's numbers alone: p_rb's 20.0 points over p_rb2's 9.5.
+    rb_row = next(d for d in first.json()["diff"] if d["slot_label"] == "RB")
+    assert rb_row["current"]["value"] == 10.5
+    assert first.json()["diff"] == second.json()["diff"]
+    assert calls == [(2026, 10)]
+
+
+@pytest.mark.parametrize("answer", [
+    _OUTAGE, None, {"error": "oops"}, [None],
+    json.JSONDecodeError("Expecting value", "<html>", 0),
+], ids=["outage", "null", "object", "null row", "non-JSON"])
+def test_lineup_uses_espn_alone_while_sleepers_weekly_feed_is_down(
+        monkeypatch, tmp_path, caplog, answer):
+    _seed(monkeypatch, tmp_path, _tracked())
+    _without_sleeper_weekly_projections(monkeypatch, answer)
+    _espn_weekly(monkeypatch, [
+        _espn_entry("R B", 2, {"24": 90.0}),
+        _espn_entry("R B2", 2, {"24": 40.0}),
+    ])
+
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+
+    assert res.status_code == 200
+    rb_row = next(d for d in res.json()["diff"] if d["slot_label"] == "RB")
+    assert rb_row["current"]["value"] == 5.0
+    assert "Sleeper failed for week 10" in caplog.text
+
+
+@pytest.mark.parametrize("espn_players", [None, []])
+def test_lineup_502s_when_neither_source_has_projections(monkeypatch, tmp_path, espn_players):
+    _seed(monkeypatch, tmp_path, _tracked())
+    _without_sleeper_weekly_projections(monkeypatch)
+    if espn_players is not None:   # answers, but with nothing to use
+        _espn_weekly(monkeypatch, espn_players)
+
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+
+    assert res.status_code == 502
+
+
+def test_lineup_asks_espn_once_while_both_sources_are_down(monkeypatch, tmp_path):
+    calls = []
+
+    def _down(season, week):
+        calls.append((season, week))
+        raise httpx.ConnectError("ESPN is down")
+
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
+    _seed(monkeypatch, tmp_path, _tracked())
+    _without_sleeper_weekly_projections(monkeypatch)
+    client = TestClient(create_app())
+
+    statuses = [client.get("/api/leagues/sleeper:L1:2026/lineup").status_code
+                for _ in range(2)]
+
+    assert statuses == [502, 502]
+    assert calls == [(2026, 10)]
+
+
+def test_lineup_warns_when_espn_answers_with_nothing_usable(monkeypatch, tmp_path, caplog):
+    """A changed feed format would otherwise go unnoticed."""
+    _seed(monkeypatch, tmp_path, _tracked())
+    _espn_weekly(monkeypatch, [{"player": {"id": 1, "renamed": True}}])
+
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+
+    assert res.status_code == 200
+    assert "ESPN had no usable projections for week 10" in caplog.text
