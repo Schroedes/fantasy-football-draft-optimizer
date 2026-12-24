@@ -106,7 +106,8 @@ ADP_STAT_CURVE: Final[dict[str, dict[str, tuple[float, float]]]] = {
 # The share of a player's points he keeps from one season to the next, by the
 # age he starts from. A player who left the league counts as zero, so this
 # covers decline, injuries and retirement. From scripts/fit_dynasty_ageing.py,
-# seasons 2013 to 2026, full PPR.
+# seasons 2013 to 2026, full PPR. Only for players the dynasty model can't
+# place (engine/dynasty_model.py).
 DYNASTY_POINTS_KEPT: Final[dict[str, dict[int, float]]] = {
     "QB": {
         20: 0.90, 21: 0.90, 22: 0.90, 23: 0.90, 24: 0.90, 25: 0.90, 26: 0.89, 27: 0.89,

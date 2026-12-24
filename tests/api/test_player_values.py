@@ -61,7 +61,9 @@ def test_matches_a_direct_roster_value_call(fmt, season, season_stats, history):
     assert result == ros_value.roster_value(
         list(profiles), lg, resolved_format=fmt, season_proj=season_proj,
         profiles=profiles, actuals=_ACTUALS, weeks_played=9,
-        season_weeks=SEASON_LENGTH.get(season, 18), history=history)
+        season_weeks=SEASON_LENGTH.get(season, 18), history=history,
+        later_seasons=player_values_mod._later_seasons(lg, profiles)
+        if fmt == "dynasty" else None)
     assert set(result) == set(profiles)
 
 
@@ -69,8 +71,8 @@ def test_matches_a_direct_roster_value_call(fmt, season, season_stats, history):
 def test_age_counts_only_in_dynasty_even_without_past_stats(fmt, younger_is_worth_more):
     profiles = players_mod.parse({
         pid: {"first_name": "W", "last_name": pid, "position": "WR",
-              "age": age, "active": True}
-        for pid, age in (("young", 22), ("old", 30))})
+              "age": age, "years_exp": age - 21, "active": True}
+        for pid, age in (("young", 22), ("old", 30), ("next", 25))})
     season_proj, _adp = proj_mod.parse(
         [{"player_id": pid, "stats": {"rec": 90.0, "rec_yd": 1200.0}} for pid in profiles],
         2026, allow_contaminated=True)

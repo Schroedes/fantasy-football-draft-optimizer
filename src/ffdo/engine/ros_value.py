@@ -23,7 +23,7 @@ see engine/adjustments.py -- via vor.compute's existing `adjustments` kwarg).
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from ffdo.domain.constants import (
     ADP_STAT_CURVE, INJURY_OUT_STATUSES, OFFENSE_POSITIONS,
@@ -33,8 +33,17 @@ from ffdo.domain.models import (
     WeeklyProjection,
 )
 from ffdo.engine import adjustments, dynasty_value, vor
+from ffdo.engine.dynasty_model import USUAL_SHARE
 from ffdo.engine.replacement import replacement_levels
 from ffdo.engine.scoring import score_stats
+
+# Points above replacement in each later season, from the dynasty model: takes
+# how many players start at each position, each player's (points as a multiple
+# of a replacement starter's, share of games played), and past seasons.
+LaterSeasons = Callable[
+    [Mapping[str, int], Mapping[str, tuple[float, float]],
+     Mapping[str, Sequence[SeasonStatLine]]],
+    Mapping[str, Sequence[float]]]
 
 K = 4  # pace-blend half-life: at weeks_played == K, pace and preseason weigh equally
 GAMES = 17  # a season projection covers this many games
@@ -93,14 +102,37 @@ def _dynasty_full_season(
     return _blended_full_season(preseason, banked, weeks_counted, season_weeks)
 
 
+def _share_played(points: float, games: GamesSoFar | None, season_left: float) -> float:
+    """The share of this season's games he will have played, as far as it can
+    be told now. None for someone with no projection and no points, whose games
+    nobody counts if he has no team."""
+    if points <= 0:
+        return 0.0
+    if games is None or not games.played + games.missed:
+        return USUAL_SHARE
+    so_far = games.played / (games.played + games.missed)
+    return season_left * USUAL_SHARE + (1.0 - season_left) * so_far
+
+
 def _dynasty_values(
     full_season: Mapping[str, float], profiles: Mapping[str, PlayerProfile], league,
     *, season_left: float, goal: dynasty_value.Goal,
+    history: Mapping[str, Sequence[SeasonStatLine]], games: Mapping[str, GamesSoFar],
+    later_seasons: LaterSeasons | None,
 ) -> dict[str, ValuedPlayer]:
     """Kickers and defenses are worth this season's points above replacement:
     nobody holds them for years, and the research didn't cover them."""
     positions = {pid: profiles[pid].position for pid in full_season}
     levels = replacement_levels(full_season, positions, league)
+    later: Mapping[str, Sequence[float]] = {}
+    if later_seasons is not None:
+        starters = {pos: 1 + sum(points > level for pid, points in full_season.items()
+                                 if positions[pid] == pos)
+                    for pos, level in levels.items() if pos in OFFENSE_POSITIONS and level > 0}
+        later = later_seasons(starters, {
+            pid: (points / levels[positions[pid]], _share_played(points, games.get(pid), season_left))
+            for pid, points in full_season.items()
+            if profiles[pid].active and positions[pid] in starters}, history)
     out = {}
     for pid, points in full_season.items():
         profile = profiles[pid]
@@ -110,7 +142,7 @@ def _dynasty_values(
         if profile.position in OFFENSE_POSITIONS:
             worth = dynasty_value.value(
                 dynasty_value.season_outlook(points, profile), level, season_left=season_left,
-                out_for_season=profile.injury_status == "IR", goal=goal)
+                out_for_season=profile.injury_status == "IR", goal=goal, later=later.get(pid))
         else:
             worth = points - level
         out[pid] = ValuedPlayer(profile=profile, projected_points=points, adjusted_points=points,
@@ -184,8 +216,9 @@ def roster_value(
     adp: Mapping[str, float] | None = None,
     games: Mapping[str, GamesSoFar] | None = None,
     goal: dynasty_value.Goal = "years",
+    later_seasons: LaterSeasons | None = None,
 ) -> dict[str, ValuedPlayer]:
-    """`games` and `goal` are for dynasty only.
+    """`games`, `goal` and `later_seasons` are for dynasty only.
     `weekly` holds the projections for week 1 to the coming week, `None` for
     a week that couldn't be fetched. Without the coming week's, value rests on
     pace alone. `adp` is in the league's format; without it, the preseason
@@ -229,7 +262,9 @@ def roster_value(
 
     if is_dynasty:
         season_left = max(0.0, 1.0 - weeks_played / season_weeks)
-        return _dynasty_values(value_pts, profiles, league, season_left=season_left, goal=goal)
+        return _dynasty_values(
+            value_pts, profiles, league, season_left=season_left, goal=goal,
+            history=history or {}, games=games or {}, later_seasons=later_seasons)
 
     if adjustments.DURABILITY_WEIGHT:
         positions = {pid: profiles[pid].position for pid in value_pts if pid in profiles}

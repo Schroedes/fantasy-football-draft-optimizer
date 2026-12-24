@@ -9,7 +9,7 @@ from ffdo.domain.models import (
     GamesSoFar, LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine,
     WeeklyProjection,
 )
-from ffdo.engine import ros_value
+from ffdo.engine import dynasty_value, ros_value
 
 
 def _league():
@@ -391,3 +391,32 @@ def test_redraft_ignores_games_missed():
             ["p"], _league(), resolved_format="redraft", season_proj={"p": _proj("p", _RB_STATS)},
             profiles={"p": _profile("p", "RB")}, actuals={"p": 75.0}, weeks_played=10, games=games)
     assert value({"p": GamesSoFar(5, 5, 5)}) == value(None)
+
+
+def test_the_models_forecast_replaces_the_ageing_table_for_later_seasons():
+    seen = {}
+
+    def forecast(starters, players, history):
+        seen.update(starters=starters, players=players)
+        return {"p": [100.0] * 5}
+
+    def worth(**kw):
+        return ros_value.roster_value(
+            ["p"], _league(), resolved_format="dynasty",
+            season_proj={"p": _proj("p", {"rush_yd": 1000.0})},
+            profiles={"p": _profile("p", "RB")}, actuals={"p": 100.0}, weeks_played=18, **kw)["p"].vor
+
+    # The season is over, so only the forecast is left.
+    assert worth(later_seasons=forecast) == pytest.approx(
+        100.0 * dynasty_value.SCALE["years"])
+    assert seen["starters"] == {"RB": 1}
+    assert seen["players"]["p"] == (1.0, ros_value.USUAL_SHARE)
+    # Nobody the model can place: back to the table.
+    assert worth(later_seasons=lambda *_: {}) == worth()
+
+
+@pytest.mark.parametrize("points, games, left, share", [
+    (50.0, None, 1.0, 0.9), (50.0, GamesSoFar(5, 5), 0.0, 0.5),
+    (50.0, GamesSoFar(5, 5), 0.5, 0.7), (0.0, None, 1.0, 0.0)])
+def test_share_of_games_played_moves_from_the_usual_to_what_happened(points, games, left, share):
+    assert ros_value._share_played(points, games, left) == pytest.approx(share)

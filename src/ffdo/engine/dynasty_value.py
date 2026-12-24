@@ -1,8 +1,9 @@
 """What a player is worth in a dynasty league: this season and the next five.
 
-`season_outlook` says how many points to expect in each season. `value` turns
-that into one number: the points above a replacement starter in each season,
-averaged over the seasons a manager cares about. See
+The dynasty model (engine/dynasty_model.py) forecasts the later seasons.
+`season_outlook` is a simpler stand-in, by age alone, for a player it can't
+place. `value` turns either into one number: the points above a replacement
+starter in each season, averaged over the seasons a manager cares about. See
 docs/superpowers/specs/2026-12-24-dynasty-five-year-value-design.md, which also
 has the test on past seasons.
 """
@@ -26,7 +27,7 @@ SPREAD: Final[float] = 0.3
 SPREAD_GROWTH: Final[float] = 0.5
 # Pick values, the fair-trade band and the smallest waiver gain are all in
 # these points, so values keep the size they had when those were chosen.
-SCALE: Final[dict[Goal, float]] = {"years": 2.5, "now": 1.25}
+SCALE: Final[dict[Goal, float]] = {"years": 2.0, "now": 1.25}
 
 _NORMAL = NormalDist()
 
@@ -61,14 +62,20 @@ def value(
     season_left: float,
     out_for_season: bool = False,
     goal: Goal = "years",
+    later: Sequence[float] | None = None,
 ) -> float:
-    """`season_left` is the share of this season still to play, and all that
+    """`later` is the dynasty model's forecast of the points above replacement
+    in each later season. It replaces the outlook for those seasons.
+    `season_left` is the share of this season still to play, and all that
     it counts for. For "years", each later season counts in full. For "now",
     only the next season's worth of games does."""
-    later = [1.0] * (len(outlook) - 1) if goal == "years" else [1.0 - season_left]
-    weights = [season_left, *later]
+    counts = [1.0] * (len(outlook) - 1) if goal == "years" else [1.0 - season_left]
+    weights = [season_left, *counts]
     total = 0.0
     for year, (points, weight) in enumerate(zip(outlook, weights, strict=False)):
+        if year and later is not None:
+            total += weight * later[year - 1]
+            continue
         if points <= 0 or (year == 0 and out_for_season):
             continue
         spread = SPREAD * replacement * math.sqrt(1.0 + SPREAD_GROWTH * year)
