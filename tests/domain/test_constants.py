@@ -1,22 +1,28 @@
-from ffdo.domain.constants import INJURY_OUT_STATUSES, DYNASTY_AGE_CURVE
+from ffdo.domain.constants import (
+    DYNASTY_POINTS_KEPT, INJURY_OUT_STATUSES, OFFENSE_POSITIONS,
+)
 
 
 def test_injury_out_statuses_covers_the_known_hard_outs():
     assert INJURY_OUT_STATUSES == {"IR", "PUP", "Out", "Sus"}
 
 
-def test_dynasty_age_curve_covers_the_core_offensive_positions():
-    for position in ("QB", "RB", "WR", "TE"):
-        assert position in DYNASTY_AGE_CURVE
-        assert len(DYNASTY_AGE_CURVE[position]) > 0
+def test_points_kept_covers_every_age_at_the_offensive_positions():
+    assert set(DYNASTY_POINTS_KEPT) == set(OFFENSE_POSITIONS)
+    for by_age in DYNASTY_POINTS_KEPT.values():
+        assert list(by_age) == list(range(min(by_age), max(by_age) + 1))
 
 
-def test_dynasty_age_curve_values_are_finite_and_plausible():
-    for position, by_age in DYNASTY_AGE_CURVE.items():
-        for age, delta in by_age.items():
-            assert isinstance(age, int)
-            assert 15 < age < 50   # a sanity bound, not a hard business rule
-            assert -50.0 < delta < 50.0   # PPG deltas this large would indicate a scoring bug upstream
+def test_players_keep_less_of_their_points_the_older_they_are():
+    for by_age in DYNASTY_POINTS_KEPT.values():
+        shares = list(by_age.values())
+        assert shares == sorted(shares, reverse=True)
+        assert 0.0 < shares[-1] and shares[0] < 1.1
+
+
+def test_running_backs_fade_first_and_quarterbacks_last():
+    at_30 = {position: by_age[30] for position, by_age in DYNASTY_POINTS_KEPT.items()}
+    assert at_30["RB"] < at_30["WR"] < at_30["TE"] < at_30["QB"]
 
 
 from ffdo.domain.constants import PICK_VALUE_CURVE

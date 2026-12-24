@@ -29,6 +29,7 @@ from ffdo.api.trade_ledger import TradeLedger
 from ffdo.api.waiver_ledger import WaiverLedger
 from ffdo.domain.constants import NFL_BYE_WEEKS
 from ffdo.domain.models import NON_STARTING_SLOTS, DiscoveredLeague, TrackedLeague
+from ffdo.engine.dynasty_value import Goal
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -697,7 +698,7 @@ def create_app() -> FastAPI:
         a suggestion from costing far too much."""
         if lg.resolved_format == "dynasty" and market is None:
             return []
-        rosters, valued, _profiles, free_agent_ids, your_picks = ctx
+        rosters, valued, _profiles, free_agent_ids, your_picks, _long_term = ctx
         found = trade_targets_mod.suggest(
             you, partners, rosters, valued, lg, free_agent_ids, your_picks,
             pick_curve=PICK_VALUE_CURVE, current_season=lg.season, round_size=lg.num_teams,
@@ -825,9 +826,10 @@ def create_app() -> FastAPI:
     def _rest_of_season_values(
         lg: TrackedLeague, through_week: int, *, proj_anchor: dict, profiles: dict,
         league_points: dict[str, float], season_stats: dict | None,
+        goal: Goal = "years",
     ) -> dict[str, models_mod.ValuedPlayer]:
-        """What every player is worth in `lg`, the same on every screen. Call
-        it once `players_cache` and the projection anchor are loaded."""
+        """What every player is worth in `lg`, the same on every screen. Only
+        the trade targets offer another `goal`, in dynasty. Call it once `players_cache` and the projection anchor are loaded."""
         weekly = adp = None
         if lg.resolved_format != "dynasty":
             _profiles, espn_id_index = players_cache.value
@@ -840,7 +842,7 @@ def create_app() -> FastAPI:
             lg, season_proj=proj_anchor, profiles=profiles,
             actuals=points, games=games,
             through_week=through_week, season_stats=season_stats,
-            weekly=weekly, adp=adp)
+            weekly=weekly, adp=adp, goal=goal)
 
     def _load_teams(sleeper: client_mod.SleeperClient, league_id: str):
         return teams_mod.parse(
@@ -2458,10 +2460,10 @@ def create_app() -> FastAPI:
 
         return {"teams": teams, **_market_note(lg, market)}
 
-    def _load_trade_targets_context(lg):
-        """Rosters, valuations, player profiles, free-agent ids, and your
-        own team's future picks -- everything both new endpoints below
-        need. Mirrors get_trade_builder's fetch pattern; kept separate
+    def _load_trade_targets_context(lg, goal: Goal = "years"):
+        """Rosters, valuations for `goal`, player profiles, free-agent ids,
+        your own team's future picks, and the usual valuations for comparison
+        -- everything both new endpoints below need. Mirrors get_trade_builder's fetch pattern; kept separate
         from it (not extracted into a shared helper) since no existing
         endpoint in this file shares fetch logic across endpoints either
         -- each fetches independently. Returns None on a Sleeper outage."""
@@ -2498,19 +2500,24 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
-        valued = _rest_of_season_values(
-            lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
-            league_points=actuals, season_stats=season_stats)
+        def _values(goal: Goal) -> dict:
+            return _rest_of_season_values(
+                lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
+                league_points=actuals, season_stats=season_stats, goal=goal)
+
+        long_term = _values("years")
+        valued = long_term if goal == "years" else _values(goal)
         free_agent_ids = waiver_value_mod.free_agents(set(profiles.keys()), rosters)
 
-        return rosters, valued, profiles, free_agent_ids, your_picks
+        return rosters, valued, profiles, free_agent_ids, your_picks, long_term
 
-    def _suggestions_json(suggestions, valued, profiles, market, round_size) -> list[dict]:
+    def _suggestions_json(
+            suggestions, valued, profiles, market, round_size, goal: Goal = "years") -> list[dict]:
         our_ranks = market.our_ranks(valued) if market is not None else {}
-        return [_suggestion_json(s, valued, profiles, market, our_ranks, round_size)
+        return [_suggestion_json(s, valued, profiles, market, our_ranks, round_size, goal)
                 for s in suggestions]
 
-    def _suggestion_json(s, valued, profiles, market, our_ranks, round_size) -> dict:
+    def _suggestion_json(s, valued, profiles, market, our_ranks, round_size, goal: Goal) -> dict:
         def _player_row(pid: str) -> dict:
             prof = profiles.get(pid)
             vp = valued.get(pid)
@@ -2521,6 +2528,7 @@ def create_app() -> FastAPI:
                 "value": round(vp.vor, 1) if vp is not None else 0.0,
             }
             if market is not None:
+                row["age"] = prof.age if prof else None
                 row["our_rank"], row["market_rank"] = our_ranks[pid], market.rank(pid)
             return row
 
@@ -2532,7 +2540,9 @@ def create_app() -> FastAPI:
             return row
 
         if s.is_market_swap:
-            why = "The market prices them about the same, but we value yours less."
+            why = ("The market prices them about the same, but theirs should score "
+                   "more over the next season's worth of games." if goal == "now" else
+                   "The market prices them about the same, but we value yours less.")
         else:
             why = (f"Fills your {s.target_position} need -- they're deep at "
                    f"{s.target_position} and thin at {s.offer_position}, "
@@ -2726,7 +2736,7 @@ def create_app() -> FastAPI:
         ctx = _load_trade_targets_context(lg)
         if ctx is None:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again")
-        rosters, valued, profiles, free_agent_ids, your_picks = ctx
+        rosters, valued, profiles, free_agent_ids, _your_picks, _long_term = ctx
 
         you = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you is None:
@@ -2784,7 +2794,8 @@ def create_app() -> FastAPI:
                 waiver_recs = waiver_value_mod.recommend_adds(
                     free_agent_ids, waiver_value_mod.droppable_player_ids(you),
                     valued, profiles, lg,
-                    FAAB_BID_CURVE if is_faab else None, your_remaining)
+                    FAAB_BID_CURVE if is_faab else None, your_remaining,
+                    min_vor_gain=waiver_value_mod.min_gain(lg.resolved_format))
                 waiver_recs_count = len(waiver_recs)
             except (httpx.HTTPError, RuntimeError):
                 logging.getLogger("ffdo.api").warning(
@@ -2897,7 +2908,7 @@ def create_app() -> FastAPI:
         ctx = _load_trade_targets_context(lg)
         if ctx is None:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again")
-        rosters, valued, profiles, _free_agent_ids, _your_picks = ctx
+        rosters, valued, profiles, _free_agent_ids, _your_picks, _long_term = ctx
 
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         partner_roster = next(
@@ -2919,18 +2930,21 @@ def create_app() -> FastAPI:
                 **_market_note(lg, market)}
 
     @app.get("/api/leagues/{league_key}/trade-targets")
-    def get_trade_targets(league_key: str) -> dict:
+    def get_trade_targets(league_key: str, goal: Goal = "years") -> dict:
         """League-wide "who should I target" browse (spec (D)) -- your real
         current roster against every other team, nothing pre-selected.
-        Top 10 by net value gain."""
+        Top 10 by net value gain. In dynasty, `goal` "now" looks for a
+        short-term boost instead, and says what each trade costs later."""
         lg = _load_league(league_key)
+        if lg.resolved_format != "dynasty":
+            goal = "years"
         if lg.provider != "sleeper":
             raise HTTPException(status_code=400, detail="Trade targets are Sleeper-only for now")
 
-        ctx = _load_trade_targets_context(lg)
+        ctx = _load_trade_targets_context(lg, goal)
         if ctx is None:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again")
-        rosters, valued, profiles, _free_agent_ids, _your_picks = ctx
+        rosters, valued, profiles, _free_agent_ids, _your_picks, long_term = ctx
 
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you_roster is None:
@@ -2939,8 +2953,19 @@ def create_app() -> FastAPI:
         market = _dynasty_market(lg, profiles)
         partners = [r for r in rosters if r.roster_id != you_roster.roster_id]
         top = _trade_suggestions(lg, you_roster, partners, ctx, market)[:10]
-        return {"suggestions": _suggestions_json(top, valued, profiles, market, lg.num_teams),
-                **_market_note(lg, market)}
+        rows = _suggestions_json(top, valued, profiles, market, lg.num_teams, goal)
+        if goal == "now":
+            def _worth(pids) -> float:
+                return sum(trade_value_mod.player_value(long_term[pid])
+                           for pid in pids if pid in long_term)
+
+            for s, row in zip(top, rows, strict=True):
+                picks = sum(pick_value_mod.slot_value(
+                    p, PICK_VALUE_CURVE, current_season=lg.season, round_size=lg.num_teams)
+                    for p in s.offer_picks)
+                row["long_term_change"] = round(
+                    _worth(s.target_player_ids) - _worth(s.offer_player_ids) - picks, 1)
+        return {"suggestions": rows, **_market_note(lg, market)}
 
     @app.get("/api/leagues/{league_key}/trades")
     def get_trades(league_key: str) -> dict:
@@ -3118,7 +3143,8 @@ def create_app() -> FastAPI:
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
-            FAAB_BID_CURVE if is_faab else None, your_remaining)
+            FAAB_BID_CURVE if is_faab else None, your_remaining,
+            min_vor_gain=waiver_value_mod.min_gain(lg.resolved_format))
 
         recommended_by_player = {r.free_agent_id: r for r in recommendations}
         for claim in your_claims:
@@ -3218,7 +3244,8 @@ def create_app() -> FastAPI:
 
         recommendations = waiver_value_mod.recommend_adds(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
-            FAAB_BID_CURVE if is_faab else None, your_remaining)
+            FAAB_BID_CURVE if is_faab else None, your_remaining,
+            min_vor_gain=waiver_value_mod.min_gain(lg.resolved_format))
 
         # A claim only matches a recommendation if it happened THIS week
         # (recommend_adds only ever returns the current week's top-N) --

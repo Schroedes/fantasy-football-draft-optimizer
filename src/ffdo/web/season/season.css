@@ -441,7 +441,9 @@
   color: var(--green);
   font-weight: 600;
   flex-shrink: 0;
+  text-align: right;
 }
+.target-later { display: block; color: var(--muted); font-weight: 400; }
 
 /* Our rank beside the market's (dynasty leagues) */
 .market-ranks {

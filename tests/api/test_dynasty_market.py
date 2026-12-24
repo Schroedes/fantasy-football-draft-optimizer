@@ -40,7 +40,9 @@ def client(monkeypatch):
         def close(self): pass
 
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeClient)
-    return TestClient(create_app())
+    client = TestClient(create_app())
+    client.responses = responses
+    return client
 
 
 def _track(**over):
@@ -75,6 +77,26 @@ def test_a_dynasty_suggestion_shows_both_ranks_and_credits_the_source(client, mo
         assert (give["player_id"], give["market_rank"]) == ("p_rb2", 1)   # the linebacker doesn't count
         assert give["our_rank"] > get["our_rank"]
         assert s["offer_market_rank"] == 1
+
+
+def test_win_now_says_what_a_trade_costs_later(client, monkeypatch):
+    _market_up(monkeypatch)
+    players = {**_PLAYERS, "p_rb": {**_PLAYERS["p_rb"], "age": 27},
+                    "p_rb2": {**_PLAYERS["p_rb2"], "age": 26}}
+    monkeypatch.setitem(client.responses, f"{V1}/players/nfl", players)
+    _track()
+    [s] = client.get(f"{_BASE}/trade-targets?goal=now").json()["suggestions"]
+    assert (s["target_players"][0]["age"], s["offer_players"][0]["age"]) == (27, 26)
+    [usual] = client.get(f"{_BASE}/trade-targets").json()["suggestions"]
+    # The same trade: its long-term change is the gain shown without the switch.
+    assert s["long_term_change"] == pytest.approx(usual["net_value_gain"], abs=0.1)
+    assert s["net_value_gain"] != usual["net_value_gain"]
+    assert "long_term_change" not in usual
+
+
+def test_an_unknown_goal_is_refused(client):
+    _track()
+    assert client.get(f"{_BASE}/trade-targets?goal=later").status_code == 422
 
 
 def test_a_superflex_league_uses_superflex_prices(client, monkeypatch):

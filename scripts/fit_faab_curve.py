@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Fits FAAB_BID_CURVE from the user's own tracked leagues' real waiver-
 claim history -- prints the result as a Python literal for review, never
-writes the file itself (same posture as fit_age_curve.py/fit_pick_value.py).
+writes the file itself (same posture as fit_pick_value.py).
 
 Usage: uv run python scripts/fit_faab_curve.py <league-id> <season> [<league-id> <season> ...]
 

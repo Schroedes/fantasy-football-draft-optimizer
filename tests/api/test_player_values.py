@@ -13,7 +13,7 @@ from ffdo.api import player_values as player_values_mod
 from ffdo.api.app import create_app
 from ffdo.api.store import LeagueStore
 from ffdo.api.trade_ledger import TradeLedger
-from ffdo.domain.constants import DYNASTY_AGE_CURVE, SEASON_LENGTH
+from ffdo.domain.constants import SEASON_LENGTH
 from ffdo.domain.models import ProviderCredential, SeasonStatLine, WeeklyProjection
 from ffdo.engine import power_ranking, ros_value, waiver_value
 from ffdo.ingest import players as players_mod
@@ -40,16 +40,16 @@ _SEASON_STATS = {2025: {
 _HISTORY = {"p_qb": [], "p_rb": [], "p_wr": [], "p_rb2": [_SEASON_STATS[2025]["p_rb2"]]}
 
 
-@pytest.mark.parametrize("fmt, season, season_stats, history, age_curve", [
-    ("redraft", 2026, None, None, None),
-    ("redraft", 2026, _SEASON_STATS, None, None),
+@pytest.mark.parametrize("fmt, season, season_stats, history", [
+    ("redraft", 2026, None, None),
+    ("redraft", 2026, _SEASON_STATS, None),
     # A 17-game season: the pace projection must not assume 18.
-    ("redraft", 2023, None, None, None),
-    ("dynasty", 2026, _SEASON_STATS, _HISTORY, DYNASTY_AGE_CURVE),
-    # Past seasons couldn't be fetched: age still applies.
-    ("dynasty", 2026, None, None, DYNASTY_AGE_CURVE),
+    ("redraft", 2023, None, None),
+    ("dynasty", 2026, _SEASON_STATS, _HISTORY),
+    # Past seasons couldn't be fetched.
+    ("dynasty", 2026, None, None),
 ])
-def test_matches_a_direct_roster_value_call(fmt, season, season_stats, history, age_curve):
+def test_matches_a_direct_roster_value_call(fmt, season, season_stats, history):
     lg = _tracked(fmt=fmt, season=season)
     profiles = players_mod.parse(_PLAYERS)
     season_proj, _adp = proj_mod.parse(_PROJ, season, allow_contaminated=True)
@@ -61,8 +61,7 @@ def test_matches_a_direct_roster_value_call(fmt, season, season_stats, history, 
     assert result == ros_value.roster_value(
         list(profiles), lg, resolved_format=fmt, season_proj=season_proj,
         profiles=profiles, actuals=_ACTUALS, weeks_played=9,
-        season_weeks=SEASON_LENGTH.get(season, 18), history=history,
-        age_curve=age_curve)
+        season_weeks=SEASON_LENGTH.get(season, 18), history=history)
     assert set(result) == set(profiles)
 
 
@@ -80,7 +79,7 @@ def test_age_counts_only_in_dynasty_even_without_past_stats(fmt, younger_is_wort
         _tracked(fmt=fmt), season_proj=season_proj, profiles=profiles,
         actuals={"young": 90.0, "old": 90.0}, through_week=9)
 
-    young, old = result["young"].adjusted_points, result["old"].adjusted_points
+    young, old = result["young"].vor, result["old"].vor
     assert young > old if younger_is_worth_more else young == old
 
 
@@ -271,7 +270,7 @@ def test_past_stats_outage_still_loads_the_page_using_age(
     real_roster_value = ros_value.roster_value
 
     def _spy(*args, **kwargs):
-        captured.append((kwargs["history"], kwargs["age_curve"]))
+        captured.append(kwargs["history"])
         return real_roster_value(*args, **kwargs)
 
     monkeypatch.setattr(ros_value, "roster_value", _spy)
@@ -280,7 +279,7 @@ def test_past_stats_outage_still_loads_the_page_using_age(
         res = TestClient(create_app()).get(f"{base}/{screen}")
 
     assert res.status_code == 200
-    assert captured == [(None, DYNASTY_AGE_CURVE)]
+    assert captured == [None]
     assert "past-season stats" in caplog.text
 
 

@@ -236,10 +236,7 @@ def test_dynasty_league_fetches_player_history_and_uses_the_real_curve(monkeypat
     assert res_dynasty.status_code == 200
 
     # The value comparison below cannot by itself prove the history fetch
-    # happened -- annuity_value returns exactly current_full when the curve
-    # has no entry for this player's ages, which already differs from
-    # redraft's max(0, current_full - banked) whether or not history was ever
-    # fetched. So assert the wiring directly, mirroring
+    # happened: dynasty and redraft differ with or without it. So assert the wiring directly, mirroring
     # test_redraft_league_never_fetches_past_seasons' recording pattern:
     # one call per finished season in range(2021, lg.season).
     history_calls = sorted(c for c in calls
@@ -257,13 +254,7 @@ def test_dynasty_league_fetches_player_history_and_uses_the_real_curve(monkeypat
                        if p["player_id"] == "p_rb")
     redraft_val = next(p["value"] for p in res_redraft.json()["your_roster"]["players"]
                        if p["player_id"] == "p_rb")
-    # p_rb has real banked actuals in _MATCHUPS (90.0), so redraft's
-    # max(0, current_full - banked) is strictly below current_full, while
-    # dynasty's annuity_value degrades gracefully toward current_full when
-    # the real DYNASTY_AGE_CURVE has no entry at this exact age -- the two
-    # must differ regardless of the curve's precise fitted values, since a
-    # real multi-year adjustment coincidentally landing on exactly +90.0 is
-    # not a real risk.
+    # Redraft counts the weeks left of this season, dynasty six seasons.
     assert dynasty_val != redraft_val
 
 
