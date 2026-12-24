@@ -774,8 +774,8 @@ def create_app() -> FastAPI:
 
     def _season_so_far(
         lg: TrackedLeague, through_week: int, league_points: dict[str, float], profiles: dict,
-    ) -> tuple[dict[str, float], dict[str, tuple[int, int]] | None]:
-        """Every player's points and (games played, games missed) after `through_week` weeks, for valuation:
+    ) -> tuple[dict[str, float], dict[str, models_mod.GamesSoFar] | None]:
+        """Every player's points and games after `through_week` weeks, for valuation:
         `league_points` only covers rostered players, and in a Sleeper league
         only the weeks somebody rostered them.
 
@@ -806,12 +806,16 @@ def create_app() -> FastAPI:
         if stats is None:
             return league_points, None
         # A team's own line, its defense, counts the games it has played. A
-        # player's can't: he has none for weeks when he was ruled out.
+        # player's can't: he has none for weeks when he was ruled out. In the
+        # other weeks he counts as active, even if he stayed on the bench.
         games = {}
         for pid, profile in profiles.items():
             if profile.team in stats:
-                played = int(stats.get(pid, {}).get("gp", 0))
-                games[pid] = (played, max(0, int(stats[profile.team].get("gp", 0)) - played))
+                line, team_games = stats.get(pid, {}), int(stats[profile.team].get("gp", 0))
+                played = int(line.get("gp", 0))
+                available = max(played, int(line.get("gms_active", 0)))
+                games[pid] = models_mod.GamesSoFar(
+                    played, max(0, team_games - played), max(0, team_games - available))
         scored = {pid: scoring.score_stats(line, lg.scoring_settings)
                   for pid, line in stats.items()}
         if lg.provider == "espn":

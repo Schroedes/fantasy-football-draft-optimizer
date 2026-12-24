@@ -728,7 +728,10 @@ def test_a_finished_week_is_fetched_once_both_sources_have_answered(monkeypatch,
 
 def test_dynasty_values_know_how_many_games_a_player_missed(monkeypatch, tmp_path):
     # Nine scored weeks. p_rb was ruled out, so only his team has a line.
-    weekly = {"BBB": {"gp": 1.0}, "CCC": {"gp": 1.0}, "p_wr": {"gp": 1.0, "rec_yd": 50.0}}
+    # p_rb2 was available every week but stayed on the bench.
+    weekly = {"BBB": {"gp": 1.0}, "CCC": {"gp": 1.0}, "DDD": {"gp": 1.0},
+              "p_wr": {"gp": 1.0, "gms_active": 1.0, "rec_yd": 50.0},
+              "p_rb2": {"gms_active": 1.0}}
     base, _calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", weekly=weekly)
     captured = []
     real_roster_value = ros_value.roster_value
@@ -740,7 +743,8 @@ def test_dynasty_values_know_how_many_games_a_player_missed(monkeypatch, tmp_pat
     monkeypatch.setattr(ros_value, "roster_value", _spy)
     assert TestClient(create_app()).get(f"{base}/trade-builder").status_code == 200
     [games] = captured
-    assert (games["p_rb"], games["p_wr"]) == ((0, 9), (9, 0))
+    assert (games["p_rb"], games["p_wr"]) == ((0, 9, 9), (9, 0, 0))
+    assert games["p_rb2"] == (0, 9, 0)
     assert "p_qb" not in games     # nothing known about his team
 
 

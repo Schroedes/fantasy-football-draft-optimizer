@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 
 from ffdo.domain.constants import DYNASTY_AGE_CURVE, SEASON_LENGTH
 from ffdo.domain.models import (
-    PlayerProfile, SeasonProjection, SeasonStatLine, TrackedLeague, ValuedPlayer,
+    GamesSoFar, PlayerProfile, SeasonProjection, SeasonStatLine, TrackedLeague, ValuedPlayer,
     WeeklyProjection,
 )
 from ffdo.engine import ros_value as ros_value_mod
@@ -30,7 +30,7 @@ def rest_of_season_values(
     season_stats: Mapping[int, Mapping[str, SeasonStatLine]] | None = None,
     weekly: Sequence[Mapping[str, WeeklyProjection] | None] | None = None,
     adp: Mapping[str, float] | None = None,
-    games: Mapping[str, tuple[int, int]] | None = None,
+    games: Mapping[str, GamesSoFar] | None = None,
 ) -> dict[str, ValuedPlayer]:
     """Value over replacement in league `lg`, after `through_week` scored
     weeks, for every player in `season_proj` who has a profile. Replacement

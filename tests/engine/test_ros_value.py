@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from ffdo.domain.models import (
-    LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine, WeeklyProjection,
+    GamesSoFar, LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine,
+    WeeklyProjection,
 )
 from ffdo.engine import ros_value
 
@@ -276,13 +277,17 @@ def test_adp_replaces_the_preseason_projection_in_the_second_estimate():
 # ---- injuries and missed games in dynasty ----
 
 def _dynasty_points(*, position="RB", injury=None, team="X", banked=75.0, weeks=15,
-                    games=None, active=True):
-    """One player projected for about 290 points who has scored `banked`."""
+                    games=None, active=True, projection=_RB_STATS, last_season=None):
+    """One player projected for about 290 points who has scored `banked`.
+    `games` is (played, missed) or (played, missed, ruled out), and
+    `last_season` (games, rushing yards)."""
     profile = replace(_profile("p", position, injury=injury, active=active), team=team)
     return ros_value.roster_value(
-        ["p"], _league(), resolved_format="dynasty", season_proj={"p": _proj("p", _RB_STATS)},
+        ["p"], _league(), resolved_format="dynasty", season_proj={"p": _proj("p", projection)},
         profiles={"p": profile}, actuals={"p": banked}, weeks_played=weeks,
-        games=None if games is None else {"p": games})["p"].projected_points
+        history=None if last_season is None else {"p": [SeasonStatLine(
+            "p", _league().season - 1, last_season[0], 18, {"rush_yd": last_season[1]})]},
+        games=None if games is None else {"p": GamesSoFar(*games)})["p"].projected_points
 
 
 def test_an_injured_dynasty_player_keeps_his_future_seasons():
@@ -323,7 +328,7 @@ def test_a_player_who_missed_nothing_is_valued_as_before():
 
 
 @pytest.mark.parametrize("kw", [
-    {"position": "QB", "games": (3, 12)},          # on the bench, as far as we can tell
+    {"position": "QB", "games": (3, 12)},          # on the bench for all twelve
     {"games": (0, 15), "banked": 0.0},             # never played
     {"games": (3, 12), "team": None},              # cut
 ])
@@ -337,9 +342,40 @@ def test_games_missed_do_not_count_against_anyone_hurt_now(position, games):
     assert _dynasty_points(games=games, **kw) > _dynasty_points(games=None, **kw)
 
 
+def test_only_the_games_a_healthy_quarterback_was_ruled_out_of_are_left_out():
+    def value(*games):
+        return _dynasty_points(position="QB", banked=36.0, games=games)
+    assert value(12, 3, 3) > value(12, 3, 1) > value(12, 3, 0)
+    # Ruled out of all three counts the same as playing every one of twelve.
+    assert value(12, 3, 3) == pytest.approx(
+        _dynasty_points(position="QB", banked=36.0, weeks=12, games=(12, 0)))
+
+
+def test_an_injured_player_nobody_projected_is_valued_on_his_last_season():
+    def value(last_season, **kw):
+        return _dynasty_points(**{"injury": "IR", "banked": 0.0, "games": (0, 15), "projection": {},
+                                  "last_season": last_season, **kw})
+    assert value((16, 1600.0)) > value((16, 800.0)) > 0.0
+    assert value((8, 800.0)) > value((16, 800.0))       # points a game, not a total
+    assert value((16, 1600.0), weeks=0, games=None) > 0.0     # before the season too
+    assert value((3, 300.0)) == 0.0                     # too few games to go on
+    assert value(None) == 0.0
+    assert value((16, 1600.0), injury=None) == 0.0      # healthy, and still nobody wants him
+    # A real projection always wins.
+    projected = dict(projection=_RB_STATS, games=(0, 15))
+    same_games = value((16, 1600.0), **projected), value((16, 800.0), **projected)
+    assert same_games[0] == same_games[1]
+
+
+def test_he_keeps_that_value_once_he_is_back():
+    def value(**kw):
+        return _dynasty_points(banked=10.0, weeks=15, projection={}, last_season=(16, 1600.0), **kw)
+    assert value(games=(1, 14)) > value(games=None)
+
+
 def test_redraft_ignores_games_missed():
     def value(games):
         return ros_value.roster_value(
             ["p"], _league(), resolved_format="redraft", season_proj={"p": _proj("p", _RB_STATS)},
             profiles={"p": _profile("p", "RB")}, actuals={"p": 75.0}, weeks_played=10, games=games)
-    assert value({"p": (5, 5)}) == value(None)
+    assert value({"p": GamesSoFar(5, 5, 5)}) == value(None)
