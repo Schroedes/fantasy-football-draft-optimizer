@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from ffdo.domain.constants import DYNASTY_AGE_CURVE, SEASON_LENGTH
 from ffdo.domain.models import (
     PlayerProfile, SeasonProjection, SeasonStatLine, TrackedLeague, ValuedPlayer,
+    WeeklyProjection,
 )
 from ffdo.engine import ros_value as ros_value_mod
 from ffdo.ingest.sleeper import player_history as player_history_mod
@@ -27,6 +28,8 @@ def rest_of_season_values(
     actuals: Mapping[str, float],
     through_week: int,
     season_stats: Mapping[int, Mapping[str, SeasonStatLine]] | None = None,
+    weekly: Sequence[Mapping[str, WeeklyProjection] | None] | None = None,
+    adp: Mapping[str, float] | None = None,
 ) -> dict[str, ValuedPlayer]:
     """Value over replacement in league `lg`, after `through_week` scored
     weeks, for every player in `season_proj` who has a profile. Replacement
@@ -34,7 +37,9 @@ def rest_of_season_values(
     its free agents: a player is worth the same on every screen.
 
     In dynasty the age curve always applies, and injury history too when the
-    caller has past seasons' stats in `season_stats`, keyed by season."""
+    caller has past seasons' stats in `season_stats`, keyed by season.
+    The other formats use `weekly` (projections for each week up to the coming
+    one) and `adp` instead; see `ros_value.roster_value`."""
     age_curve, history = None, None
     if lg.resolved_format == "dynasty":
         age_curve = DYNASTY_AGE_CURVE
@@ -50,4 +55,6 @@ def rest_of_season_values(
         weeks_played=through_week,
         season_weeks=season_weeks(lg.season),
         history=history,
-        age_curve=age_curve)
+        age_curve=age_curve,
+        weekly=weekly,
+        adp=adp)

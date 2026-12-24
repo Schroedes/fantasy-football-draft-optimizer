@@ -669,9 +669,13 @@ def test_trade_suggestions_returns_real_non_empty_suggestion_with_full_shape(mon
         f"{V1}/players/nfl": players, "/projections/": proj, "/matchups/": [],
     }
 
+    weekly = [{**row, "stats": {k: v / 17 for k, v in row["stats"].items()}} for row in proj]
+
     class _FakeClient:
         def __init__(self, *a, **k): pass
         def get_json(self, url, *a, **k):
+            if "/projections/nfl/2026/" in url:    # one week, not the season
+                return weekly
             for key, val in resp.items():
                 if key in url:
                     return val

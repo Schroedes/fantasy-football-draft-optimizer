@@ -1,5 +1,12 @@
+import ast
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
 from ffdo.domain.models import (
-    LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine,
+    LeagueProfile, PlayerProfile, SeasonProjection, SeasonStatLine, WeeklyProjection,
 )
 from ffdo.engine import ros_value
 
@@ -36,9 +43,9 @@ def test_early_season_stays_near_preseason():
     v_pre = ros_value.roster_value(
         ["rb"], _league(), resolved_format="redraft", season_proj=proj,
         profiles=profiles, actuals={}, weeks_played=0)
-    # week-2 ROS is close to (preseason - banked); the blend barely moved it
-    # (measured: ~35.3 pt diff under _league()'s scoring -- bound set with margin)
-    assert abs(v_wk2["rb"].projected_points - (v_pre["rb"].projected_points)) < 40
+    # Per week left, week 2's value is still close to preseason: 13.8 against
+    # 14.7, though he scored only 12 a game.
+    assert abs(v_wk2["rb"].projected_points / 16 - v_pre["rb"].projected_points / 18) < 1.0
 
 
 def test_underperformer_vor_drops_by_midseason():
@@ -159,3 +166,108 @@ def test_durability_adjustment_applies_when_promoted_and_history_shows_missed_ga
         ["rb", "rb2"], _league(), resolved_format="redraft", season_proj=proj,
         profiles=profiles, actuals={}, weeks_played=0)
     assert with_history["rb"].vor < without_history["rb"].vor
+
+
+def _research_function(file, name):
+    """A function out of the research scripts, whose own dependencies (numba,
+    pandas, the data archive) the app's environment doesn't have."""
+    path = Path(__file__).resolve().parents[2] / "scripts" / "research" / file
+    [node] = [n for n in ast.parse(path.read_text(encoding="utf-8")).body
+              if isinstance(n, ast.FunctionDef) and n.name == name]
+    node.decorator_list = []
+    scope = {"np": np, "K": 4, "W": 17}
+    exec(compile(ast.Module([node], type_ignores=[]), str(path), "exec"), scope)
+    return scope[name]
+
+
+class _Column:
+    def __init__(self, values): self._values = values
+    def to_numpy(self): return self._values
+
+
+class _Board:
+    def __init__(self, proj): self.proj = _Column(proj)
+
+
+def test_levels_equal_the_research_half_and_half_every_week():
+    """Roadmap package E's "done when", against the research code itself."""
+    rng = np.random.default_rng(0)
+    players = 200
+    proj = rng.uniform(0, 350, players)
+    market = rng.uniform(0, 300, players)
+    scored = rng.uniform(0, 30, (players, 17)) * (rng.random((players, 17)) > 0.2)
+    # Zeros in runs of every length, for byes and injuries.
+    weekly = rng.uniform(1, 25, (players, 17)) * (rng.random((players, 17)) > rng.random((players, 1)))
+
+    app = _research_function("ros_eval.py", "app_level")({"df": _Board(proj), "act": scored})
+    prj = _research_function("sim.py", "ros_level")(weekly, market / 17)
+
+    for i in range(players):
+        for played in range(17):
+            pace = ros_value.pace_level(proj[i] / 17, scored[i, :played].sum(), played)
+            projected = ros_value.projection_level(market[i] / 17, weekly[i, :played + 1])
+            assert (pace + projected) / 2 == pytest.approx((app[i, played] + prj[i, played]) / 2)
+
+
+def _week(**points):
+    """Projections worth `points` under _league()'s scoring."""
+    return {pid: WeeklyProjection(player_id=pid, season=2026, week=1, stats={"rush_yd": pts * 10})
+            for pid, pts in points.items()}
+
+
+def _rb_points(*, weekly, adp=None, fmt="redraft", position="RB", **kw):
+    args = {"season_proj": {"p": _proj("p", {"rush_yd": 1700.0})},    # 10 a game
+            "profiles": {"p": _profile("p", position)},
+            "actuals": {"p": 40.0}, "weeks_played": 4, **kw}
+    league = replace(_league(), roster_positions=("QB", "RB", "WR", "TE", "K"))
+    return ros_value.roster_value(
+        ["p"], league, resolved_format=fmt, weekly=weekly, adp=adp, **args)["p"].projected_points
+
+
+def test_value_is_the_average_of_both_estimates_times_the_weeks_left():
+    # Pace: 10 preseason and 10 a week so far. Projections: 10 preseason and
+    # 20 a week, half and half after four weeks, so 15.
+    assert _rb_points(weekly=[_week(p=20.0)] * 5) == pytest.approx((10 + 15) / 2 * 14)
+
+
+@pytest.mark.parametrize("weekly", [None, [], [_week(p=20.0)] * 4 + [None]])
+def test_without_the_coming_weeks_projections_value_rests_on_pace(weekly):
+    assert _rb_points(weekly=weekly) == pytest.approx(10 * 14)
+
+
+def test_a_past_week_nobody_could_fetch_is_not_an_absence():
+    known = _rb_points(weekly=[_week(p=20.0)] * 5)
+    assert _rb_points(weekly=[_week(p=20.0), None, None, _week(p=20.0), _week(p=20.0)]) == known
+    assert _rb_points(weekly=[_week(p=20.0), {}, {}, {}, {}]) < known
+
+
+@pytest.mark.parametrize("kw", [{"fmt": "dynasty"}, {"position": "K"}])
+def test_dynasty_and_kickers_ignore_weekly_projections(kw):
+    assert (_rb_points(weekly=[_week(p=20.0)] * 5, adp={"p": 1.0}, **kw)
+            == _rb_points(weekly=None, **kw))
+
+
+def test_players_still_rank_once_the_season_is_over():
+    done = {"weeks_played": 18, "weekly": [_week(p=20.0)] * 18}
+    assert _rb_points(actuals={"p": 300.0}, **done) > _rb_points(actuals={"p": 100.0}, **done) > 0
+
+
+def test_market_points_fall_with_adp_rank_and_stop_at_the_undrafted():
+    profiles = {f"rb{i}": _profile(f"rb{i}", "RB") for i in range(60)}
+    profiles |= {"k": _profile("k", "K"), "late": _profile("late", "RB")}
+    adp = {f"rb{i}": float(1 + 3 * i) for i in range(60)} | {"k": 5.0, "late": 400.0}
+
+    points = ros_value.market_points(adp, profiles, _league())
+
+    ordered = [points[f"rb{i}"] for i in range(60)]
+    assert ordered == sorted(ordered, reverse=True) and ordered[0] > 250 and ordered[-1] >= 0
+    assert "k" not in points and "late" not in points
+
+
+def test_adp_replaces_the_preseason_projection_in_the_second_estimate():
+    weekly = [_week(p=20.0)] * 5
+    # Drafted first at his position, which has meant about 20 points a game.
+    assert _rb_points(weekly=weekly, adp={"p": 1.0}) > _rb_points(weekly=weekly)
+    # Other players have an ADP and he doesn't: nobody drafted him.
+    undrafted = _rb_points(weekly=weekly, adp={"other": 1.0})
+    assert undrafted == pytest.approx((10 + 10) / 2 * 14)
