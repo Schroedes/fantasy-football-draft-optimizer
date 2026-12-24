@@ -54,9 +54,11 @@ The rules were replayed on 31,130 past team-weeks in 274 redraft and keeper leag
 | Quarterback who starts as things stand | 3.1 | 0.1 ± 2.5 |
 | Someone may sit | 1.2 | 0.4 ± 0.2 |
 
+The replay used rosters as they stood at the end of each week. A manager whose player sat had often replaced him by then, so the teams left are mostly those whose player played. The gain for "someone may sit" is therefore a lower limit.
+
 So:
 
-- A pickup must add a point **on average**, not only if the player sits. The real gain still runs below what the tab shows.
+- A pickup must add a point **on average**, not only if the player sits. The minimum stays despite that lower limit: small gains also added nothing where nobody had to sit (-0.4 ± 0.5).
 - A quarterback is listed only if you would otherwise be short of one.
 - The free backup to any questionable player of yours is still shown when he isn't recommended: always for a starter, and for a bench player if the backup would add a point.
 - The tab says when the player it lists is questionable himself.
@@ -71,7 +73,7 @@ Replayed on real absences (weeks 2 to 17, 2019 to 2026), this was right on avera
 
 On 33,598 past team-weeks, the two rules together gained 8,960 points over the plain feed when it was slow (8,780 before) and lost 140 when it had caught up (1,180 before). They still raise someone for 14.6% of the absences the feed has caught up with.
 
-Known gap: a quarterback picked up to fill an empty spot really added 3.1 ± 1.4 points, where 9.9 was expected. The reason isn't known yet, so the gain shown for him is too high.
+A quarterback picked up to fill an empty spot really added 3.1 ± 1.4 points in the replay, where 9.9 was expected. That comes mainly from the end-of-week rosters, not from the rules. Where your own quarterback was already out or on bye, the pickup added 15 to 18 points against about 19 expected. The gap is in the cases where he was only questionable (0.4 against 8.1). Counted without that bias, questionable quarterbacks sat 41% of the time, against the 46% used here.
 
 Since 0.1.20 the Lineup tab, the home screen's lineup and the late-scratch alert (on screen and on the phone) use the same raised projections, in dynasty leagues too, so they all name the same replacement. A player hurt during his game and ruled out for the next one raises nobody. The projected matchup score and the Chopped tab still use the feed as it is.
 
