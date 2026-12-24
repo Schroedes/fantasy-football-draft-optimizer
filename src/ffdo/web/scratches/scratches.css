@@ -1,0 +1,20 @@
+/* The late-scratch alert. Uses the palette in app.css / board.css. */
+.scratch {
+  display: block;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in oklch, var(--red) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--red) 12%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  text-decoration: none;
+}
+.scratch-league { display: block; color: var(--muted); font-size: 11px; }
+.scratch-row + .scratch-row { margin-top: 6px; }
+.scratch-who { color: var(--red); font-weight: 700; margin-right: 6px; }
+
+.home-scratches { padding: 0 20px 6px; }
+.home-scratches a.scratch:hover { border-color: var(--red); }
+@media (max-width: 480px) { .home-scratches { padding: 0 12px 4px; } }
