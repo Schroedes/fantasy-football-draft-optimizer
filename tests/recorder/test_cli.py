@@ -121,3 +121,13 @@ def test_export_writes_the_zip():
 
     with zipfile.ZipFile("out/season.zip") as archive:
         assert "recordings.sqlite" in archive.namelist()
+
+
+def test_export_over_a_database_is_refused(capsys):
+    _track(_league())
+    before = Path("data/ffdo.db").read_bytes()
+
+    assert main(["export", "data/ffdo.db"]) == 2
+
+    assert "database" in capsys.readouterr().err
+    assert Path("data/ffdo.db").read_bytes() == before

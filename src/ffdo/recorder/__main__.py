@@ -61,7 +61,11 @@ def _status() -> int:
 def _export(file: str) -> int:
     from ffdo.recorder import export
 
-    export.build_export(RECORDINGS_PATH, _leagues_path(), Path(file))
+    try:
+        export.build_export(RECORDINGS_PATH, _leagues_path(), Path(file))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     return 0
 
 

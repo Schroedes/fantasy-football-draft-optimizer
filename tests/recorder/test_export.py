@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import zipfile
 import zlib
@@ -212,3 +214,91 @@ def test_a_failure_partway_leaves_the_destination_alone(
 
     left = {p.name: p.read_bytes() for p in dest.parent.glob("*")}
     assert left == ({dest.name: already_there} if already_there else {})
+
+
+def _claim(path, transaction_id):
+    WaiverLedger(path).record_if_absent(
+        KEY, transaction_id=transaction_id, season=2026, week=1, roster_id=3,
+        add_player_id="p3", drop_player_id=None, recommended_bid=None, actual_bid=5,
+        predicted_vor_gain=None, won=True)
+
+
+def _claim_ids(recordings, leagues_db, dest):
+    build_export(recordings, leagues_db, dest)
+    with zipfile.ZipFile(dest) as archive:
+        return [row["transaction_id"] for row in _rows(archive, "waiver_record")]
+
+
+def test_a_guid_transaction_id_becomes_a_stable_stand_in(recordings, leagues_db, dest):
+    guids = ["0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7"]
+    for transaction_id in (*guids, "1048912345678901234"):
+        _claim(leagues_db, transaction_id)
+
+    first = _claim_ids(recordings, leagues_db, dest)
+
+    assert first == [hashlib.sha256(guid.encode()).hexdigest()[:16] for guid in guids] + [
+        "1048912345678901234"]
+    assert _claim_ids(recordings, leagues_db, dest) == first
+    with zipfile.ZipFile(dest) as archive:
+        for name in archive.namelist():
+            assert not any(guid.encode() in archive.read(name) for guid in guids)
+
+
+def test_ledger_values_are_scrubbed(recordings, leagues_db, dest):
+    swid = SECRETS[1]
+    LineupLedger(leagues_db).record_if_absent(KEY, 2026, 1, {0: swid}, (f"by {swid}",))
+
+    build_export(recordings, leagues_db, dest)
+
+    with zipfile.ZipFile(dest) as archive:
+        [lineup] = _rows(archive, "lineup_recommendation")
+    assert lineup["recommended_json"] == {"0": "removed"}
+    assert lineup["actual_json"] == ["by removed"]
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "other case"])
+@pytest.mark.parametrize("name", ["ffdo.db", "recordings.sqlite"])
+def test_it_refuses_to_replace_a_database(recordings, leagues_db, name, spelling):
+    _seed_leagues(leagues_db)
+    RecordingStore(recordings).save("adp", "a", "espn", 1)
+    target = recordings.parent / name
+    before = target.read_bytes()
+    dest = {"absolute": target, "relative": Path("data") / name,
+            "other case": Path("DATA") / name.upper()}[spelling]
+    if spelling == "other case" and os.path.normcase("A") == "A":
+        pytest.skip("file names are case-sensitive here")
+
+    with pytest.raises(ValueError, match="database"):
+        build_export(recordings, leagues_db, dest)
+
+    assert target.read_bytes() == before
+    assert sorted(p.name for p in recordings.parent.iterdir()) == ["ffdo.db",
+                                                                   "recordings.sqlite"]
+
+
+def test_it_refuses_a_database_that_does_not_exist_yet(recordings, leagues_db):
+    with pytest.raises(ValueError):
+        build_export(recordings, leagues_db, leagues_db)
+
+    assert not leagues_db.parent.exists()
+
+
+def test_the_readme_names_files_that_were_set_aside(recordings, leagues_db, dest):
+    recordings.parent.mkdir(parents=True)
+    recordings.write_bytes(b"not a database" * 100)
+
+    build_export(recordings, leagues_db, dest)
+
+    [aside] = recordings.parent.glob("recordings.corrupt-*.sqlite")
+    with zipfile.ZipFile(dest) as archive:
+        assert sorted(archive.namelist()) == sorted(MEMBERS)
+        readme = archive.read("README.txt").decode()
+    assert "damaged" in readme and aside.name in readme
+    assert str(recordings.parent) not in readme
+
+
+def test_the_readme_says_nothing_of_damage_when_there_was_none(recordings, leagues_db, dest):
+    build_export(recordings, leagues_db, dest)
+
+    with zipfile.ZipFile(dest) as archive:
+        assert "damaged" not in archive.read("README.txt").decode()

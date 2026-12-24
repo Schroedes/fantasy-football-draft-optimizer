@@ -7,6 +7,7 @@ a column added to the app later stays out until someone adds it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -79,11 +80,12 @@ The bids table holds the high bids seen during a Sleeper auction.
 
 Things to know
   - A source is never filled in late. The problems table says what was not saved:
-    "failed" can still be retried, while "missed" means the time passed with
+    "failed" can be retried while its time window is open, while "missed" means the time passed with
     nothing saved, and it was never filled in later. Final picks are different:
     they are fetched after the draft.
   - In a saved lineup page the "ledger" block was made up by the recording run, so
     ignore it. lineup_seen and waivers_seen are what you were actually shown.
+  - A transaction_id that held a GUID (ESPN's) is replaced by a short hash of it.
   - Sleeper mock picks have no roster_id, so use draft_slot with slot_to_roster_id.
 """
 
@@ -101,6 +103,16 @@ def _rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]) -> lis
     ]
 
 
+def _scrubbed(row: dict) -> dict:
+    """`scrub`, except that a row keeps a key to match it between exports."""
+    clean = scrub(row)
+    key = row.get("transaction_id")
+    # ESPN's are GUIDs, which scrub removes; a hash is as unique without being one.
+    if key is not None and clean["transaction_id"] != key:
+        clean["transaction_id"] = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return clean
+
+
 def _app_files(leagues_db: Path) -> dict[str, str]:
     """The zip members that come from the app's database, which is never changed."""
     # Without a database, an empty one in memory stands in, so none is created.
@@ -109,7 +121,7 @@ def _app_files(leagues_db: Path) -> dict[str, str]:
     with closing(sqlite3.connect(source, uri=True)) as conn:
         files = {
             f"ledgers/{table}.jsonl": "".join(
-                json.dumps(scrub(row)) + "\n" for row in _rows(conn, table, columns))
+                json.dumps(_scrubbed(row)) + "\n" for row in _rows(conn, table, columns))
             for table, columns in _LEDGERS.items()
         }
         leagues = _rows(conn, "tracked_league", _LEAGUE_COLUMNS)
@@ -117,8 +129,25 @@ def _app_files(leagues_db: Path) -> dict[str, str]:
     return files
 
 
+def _same_file(one: Path, other: Path) -> bool:
+    # normcase, because Windows ignores case even for a file that doesn't exist yet.
+    return os.path.normcase(one.resolve()) == os.path.normcase(other.resolve())
+
+
+def _readme(recordings: Path) -> str:
+    """The README, naming any damaged recordings files the store has set aside."""
+    aside = sorted(path.name for path in
+                   recordings.parent.glob(f"{recordings.stem}.corrupt-*.sqlite"))
+    if not aside:
+        return _README
+    return (f"{_README}\nA damaged recordings file was set aside on the device and is not in "
+            f"this zip: {', '.join(aside)}\n")
+
+
 def build_export(recordings: Path, leagues_db: Path, dest: Path) -> None:
     """Write the zip to `dest`, which is only replaced once the zip is complete."""
+    if _same_file(dest, recordings) or _same_file(dest, leagues_db):
+        raise ValueError(f"{dest} is a database; export to another file")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
         copy = Path(folder) / "recordings.sqlite"
@@ -129,5 +158,5 @@ def build_export(recordings: Path, leagues_db: Path, dest: Path) -> None:
             archive.write(copy, "recordings.sqlite")
             for name, text in _app_files(leagues_db).items():
                 archive.writestr(name, text)
-            archive.writestr("README.txt", _README)
+            archive.writestr("README.txt", _readme(recordings))
         os.replace(archive_path, dest)
