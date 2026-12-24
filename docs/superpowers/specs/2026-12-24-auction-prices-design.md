@@ -4,7 +4,7 @@ Noah asked for the roadmap work to be picked up on 2026-12-24 and for a finished
 
 ## Why
 
-In 27 real auctions from other leagues, pricing players halfway between our value and the room's usual price, and bidding 10% under that, gained about 5 ± 3 points of title chance (report, section 4). In P-Vegas alone the held-back seasons showed no gain, so the screen shows both numbers and leaves the decision to the person bidding. It must be live before the first August 2027 draft.
+In 27 real auctions from other leagues, pricing players halfway between our value and the room's usual price, and bidding 10% under that, gained about 5 ± 3 points of title chance (report, section 4). That used the research's price curve, which overpriced players at ADP 6 to 24 by $12 to $18. With this package's curve the same replay gives about +1 to +3, which could be luck. In P-Vegas alone the held-back seasons showed no gain. So the screen shows both numbers and leaves the decision to the person bidding. It must be live before the first August 2027 draft.
 
 ## Goals
 
@@ -36,7 +36,7 @@ Paying up for stars, nomination advice (the report says don't build either), ESP
 
 **Fit** (`engine/auction.py`). The curve from `scripts/research/pool_auction.py`: log dollars above $1 as a cubic in log ADP, with a level and slope for QB, RB and TE. ADP is taken relative to the league's number of starting spots, so a year with a different lineup still counts. Budgets are put on a $200 scale.
 
-**One change from the research (my call).** The research fitted log dollars. On the P-Vegas auctions of 2022 to 2025, predicting each season from the other three, that priced the first few picks about $8 too low, and the 1st pick below the 8th. Fitting the same curve to dollars fixes it: the average miss falls from $3.66 to $3.12, and from $6.83 to $4.91 for players with an ADP of 40 or better. Prices also never rise as ADP gets worse, and never pass the most the room has paid. The title-chance gain itself was measured with the log version.
+**One change from the research (my call).** The research fitted log dollars. On the P-Vegas auctions of 2022 to 2025, predicting each season from the other three, that priced the first few picks about $8 too low, and the 1st pick below the 8th. Fitting the same curve to dollars fixes it: the average miss falls from $3.66 to $3.12, and from $6.83 to $4.91 for players with an ADP of 40 or better. Prices also never rise as ADP gets worse, and never pass the most the room has paid. The report's +5 was measured with the log version; see Why for the replay with this one. Against the real 2026 P-Vegas auction, which the curve had not seen, the mixed prices missed by $2.53 a player on average and our value alone by $3.74.
 
 A past season with a different number of startable quarterbacks (P-Vegas was superflex in 2025) loses its QB sales, and its other prices are rescaled to the money those positions get in matching seasons. If no past season matches, there is no curve and prices stay as today.
 
