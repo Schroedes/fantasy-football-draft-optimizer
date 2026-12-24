@@ -40,7 +40,7 @@ from ffdo.recorder.drafts import (
 )
 from ffdo.recorder.export import build_export
 from ffdo.recorder.page import render
-from ffdo.recorder.runner import _describe, check
+from ffdo.recorder.runner import describe, check
 from ffdo.recorder.schedule import recording_day
 from ffdo.recorder.scrub import scrub
 from ffdo.recorder.store import RECORDINGS_PATH, RecordingStore
@@ -158,7 +158,7 @@ class Recorder:
         try:
             return step(*args, **kwargs)
         except Exception as exc:
-            self.warn(f"Could not {what}: {_describe(exc)}")
+            self.warn(f"Could not {what}: {describe(exc)}")
             return None
 
     def _thread(self, name: str, target: Callable[..., None], *args: Any) -> threading.Thread:

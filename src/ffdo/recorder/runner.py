@@ -39,7 +39,7 @@ class Job:
     league_key: str
 
 
-def _describe(exc: BaseException) -> str:
+def describe(exc: BaseException) -> str:
     """The exception's type and HTTP status only: its text can hold URLs and identities."""
     # The retry helper wraps the last response's error in a RuntimeError.
     for error in (exc, exc.__cause__):
@@ -49,12 +49,12 @@ def _describe(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def _quietly(change: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+def quietly(change: Callable[..., None], *args: Any, **kwargs: Any) -> None:
     """Update the list of problems. Failing to must not cost a recording."""
     try:
         change(*args, **kwargs)
     except sqlite3.Error as exc:
-        _log.warning("Could not update the problem %s: %s", args[:4], _describe(exc))
+        _log.warning("Could not update the problem %s: %s", args[:4], describe(exc))
 
 
 # -- what is due ------------------------------------------------------------
@@ -72,13 +72,13 @@ def _cached(store: RecordingStore, key: str, fetch: Callable[[], Any], now: date
     try:
         value = fetch()
     except Exception as exc:
-        error = _describe(exc)
+        error = describe(exc)
         _log.warning("Could not refresh %s: %s", key, error)
         return value, at, error
     try:
         store.cache_put(key, value, at=now)
     except sqlite3.Error as exc:
-        _log.warning("Could not save %s: %s", key, _describe(exc))
+        _log.warning("Could not save %s: %s", key, describe(exc))
     return value, now, None
 
 
@@ -87,9 +87,9 @@ def _state(store: RecordingStore, now: datetime) -> dict:
     state, at, error = _cached(store, "nfl_state", sources.nfl_state, now)
     problem = ("nfl_state", "nfl_state", "sleeper", "")
     if error is None and at == now:
-        _quietly(store.clear_problem, *problem)
+        quietly(store.clear_problem, *problem)
     elif error is not None and (at is None or now - at > _STATE_OVERDUE):
-        _quietly(store.note, *problem, "failed", error, at=now)
+        quietly(store.note, *problem, "failed", error, at=now)
     return state or {}
 
 
@@ -114,9 +114,9 @@ def _kickoffs(store: RecordingStore, state: dict, week: int, now: datetime) -> l
     times, _, error = _cached(store, key, fetch, now, fresh)
     problem = ("kickoffs", f"kickoffs:{season}:w{week:02d}", "espn", "")
     if times or (error is None and now < week_friday(now, state, week)):
-        _quietly(store.clear_problem, *problem)
+        quietly(store.clear_problem, *problem)
     elif week == current_week(now, state):
-        _quietly(store.note, *problem, "failed", error or "no kickoff times yet", at=now)
+        quietly(store.note, *problem, "failed", error or "no kickoff times yet", at=now)
     return [datetime.fromisoformat(time) for time in times or []]
 
 
@@ -167,7 +167,7 @@ def check(store: RecordingStore, leagues: Sequence[TrackedLeague], now: datetime
                     due.append(job)
             elif (slot.opens >= max(started_at, tracked_at.get(job.league_key, started_at))
                   and (problem is None or problem.status != "missed")):
-                _quietly(store.note, *key, "missed", "window closed", at=now)
+                quietly(store.note, *key, "missed", "window closed", at=now)
     return due
 
 
@@ -198,7 +198,7 @@ def _record(store: RecordingStore, job: Job, fetch: Callable[[], Any],
         return store.save(*key, payload, season=job.slot.season, week=job.slot.week,
                           league_key=job.league_key, captured_at=captured_at)
     except Exception as exc:
-        _quietly(store.note, *key, job.league_key, "failed", _describe(exc), at=now())
+        quietly(store.note, *key, job.league_key, "failed", describe(exc), at=now())
         return False
 
 

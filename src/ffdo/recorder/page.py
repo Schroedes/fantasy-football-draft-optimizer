@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ffdo.recorder.runner import _describe
+from ffdo.recorder.runner import describe
 from ffdo.recorder.store import Problem, Recording
 
 if TYPE_CHECKING:
@@ -154,7 +154,7 @@ def _contents(recorder: Recorder, path: Path, now: datetime) -> str:
         problems = recorder.store.problems()
         size = _size(path.stat().st_size)
     except Exception as exc:
-        recorder.warn(f"Could not read the recordings: {_describe(exc)}")
+        recorder.warn(f"Could not read the recordings: {describe(exc)}")
         return "<p>The recordings can't be read right now. Try again in a minute.</p>"
 
     names = recorder.attempt("look up the league names", recorder.league_names) or {}

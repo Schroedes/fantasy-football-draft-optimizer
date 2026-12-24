@@ -17,7 +17,7 @@ from ffdo.domain.models import ProviderCredential, TrackedLeague
 from ffdo.ingest.draft import _as_int
 from ffdo.ingest.espn.client import BASE, EspnClient
 from ffdo.recorder import sources
-from ffdo.recorder.runner import _describe, _quietly
+from ffdo.recorder.runner import describe, quietly
 from ffdo.recorder.store import RecordingStore
 
 _BOARD = "draft_board"
@@ -119,7 +119,7 @@ def finish_draft(store: RecordingStore, league_key: str, draft_id: str, season: 
         else:
             result = _sleeper_result(draft_id)
         if result is None:
-            _quietly(store.clear_problem, *key)  # an earlier failure has passed
+            quietly(store.clear_problem, *key)  # an earlier failure has passed
             return False
         if not result["picks"]:
             # Saving it would be final, and the picks may only be late.
@@ -128,9 +128,9 @@ def finish_draft(store: RecordingStore, league_key: str, draft_id: str, season: 
                           league_key=league_key, captured_at=now)
     except Exception as exc:
         try:
-            store.note(*key, "failed", _describe(exc), at=now)
+            store.note(*key, "failed", describe(exc), at=now)
         except Exception as error:  # a file error is not always an sqlite3 one
-            _log.warning("Could not note that draft %s failed: %s", draft_id, _describe(error))
+            _log.warning("Could not note that draft %s failed: %s", draft_id, describe(error))
         return False
 
 
@@ -159,7 +159,7 @@ def finish_drafts(store: RecordingStore, now: datetime, *,
     try:
         rows, problems = store.index(), store.problems()
     except Exception as exc:
-        _log.warning("Could not look for finished drafts: %s", _describe(exc))
+        _log.warning("Could not look for finished drafts: %s", describe(exc))
         return
 
     latest_board, saved = {}, set()
@@ -191,7 +191,7 @@ def finish_drafts(store: RecordingStore, now: datetime, *,
                 if not (done or is_live):
                     store.cache_put(f"draft_check:{draft_id}", True, at=now)
         except Exception as exc:  # the other drafts still get their turn
-            _log.warning("Could not check draft %s: %s", draft_id, _describe(exc))
+            _log.warning("Could not check draft %s: %s", draft_id, describe(exc))
 
 
 # -- auction bids -----------------------------------------------------------
@@ -270,4 +270,4 @@ class BidWatcher:
         if self._warned is None or now - self._warned >= _WARN_EVERY:
             self._warned = now
             _log.warning("Could not follow the bids of draft %s: %s",
-                         self._draft_id, _describe(exc))
+                         self._draft_id, describe(exc))
