@@ -398,7 +398,7 @@ def create_app() -> FastAPI:
     # Keyed by (season, through_week) and holding raw stats, so every league
     # in that season shares them and scores them with its own settings.
     season_to_date_caches: dict[tuple[int, int], _TTLCache] = {}
-    # Stats fetches that failed recently -- see `_unless_recently_failed`.
+    # Stats fetches that failed recently -- see `_load_or_last_copy`.
     stats_failure_caches: dict[tuple, _TTLCache] = {}
     actuals_caches: dict[tuple[str, int], _TTLCache] = {}
     waiver_claims_caches: dict[tuple[str, int], _TTLCache] = {}
@@ -426,7 +426,7 @@ def create_app() -> FastAPI:
         espn_id_index: dict, profiles: dict,
     ) -> dict[str, models_mod.WeeklyProjection]:
         """This week's projections: Sleeper's averaged with ESPN's, or
-        whichever one answers. Raises Sleeper's error if neither does.
+        whichever one answers. Raises `RuntimeError` if neither does.
 
         The result is cached even when a source failed. ESPN's answer is also
         cached on its own, failure included: with both sources down there is
@@ -452,14 +452,17 @@ def create_app() -> FastAPI:
             from_sleeper, sleeper_error = {}, None
             try:
                 from_sleeper = weekly_projections_mod.fetch(sleeper, nfl.season, nfl.week)
-            except (httpx.HTTPError, RuntimeError) as exc:
+            except _FEED_ERRORS as exc:
                 sleeper_error = exc
                 log.warning("weekly projections: Sleeper failed for week %s (%s)",
                             nfl.week, exc)
 
             from_espn = _espn_weekly_cache_for(nfl.season, nfl.week).get(_load_espn)
             if sleeper_error is not None and not from_espn:
-                raise sleeper_error
+                # Callers turn this into a 502. They don't catch everything a
+                # malformed answer raises.
+                raise RuntimeError(
+                    f"no weekly projections for week {nfl.week}") from sleeper_error
             return proj_mod.average_weekly(
                 from_sleeper, from_espn, stat_keys=espn_weekly_mod.STAT_KEYS.values())
 
@@ -486,20 +489,22 @@ def create_app() -> FastAPI:
         return season_to_date_caches.setdefault(
             (season, through_week), _TTLCache(ttl_seconds=3600))
 
-    def _unless_recently_failed(key: tuple, load: Callable[[], Any], warning: str) -> Any:
-        """`load()`, or `None` if the provider is down or its answer is
-        malformed. A failure is logged and remembered for 15 minutes, during
+    def _load_or_last_copy(
+        key: tuple, load: Callable[[], Any], last_copy: Callable[[], Any], warning: str,
+    ) -> Any:
+        """`load()`, or `last_copy()` if the provider is down or its answer is
+        malformed. `last_copy` returns what was fetched before, however old,
+        or `None`. A failure is logged and remembered for 15 minutes, during
         which `load` isn't called: the retry backoff would otherwise slow every
         page load."""
         failed = stats_failure_caches.setdefault(key, _TTLCache(ttl_seconds=900))
-        if failed.is_fresh():
-            return None
-        try:
-            return load()
-        except _FEED_ERRORS as exc:
-            logging.getLogger("ffdo.api").warning("%s (%s)", warning, exc)
-            failed.get(lambda: True)
-            return None
+        if not failed.is_fresh():
+            try:
+                return load()
+            except _FEED_ERRORS as exc:
+                logging.getLogger("ffdo.api").warning("%s (%s)", warning, exc)
+                failed.get(lambda: True)
+        return last_copy()
 
     def _espn_player_pool_cache_for(season: int) -> _TTLCache:
         return espn_player_pool_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -569,22 +574,29 @@ def create_app() -> FastAPI:
     def _past_season_stats(sleeper: client_mod.SleeperClient, lg: TrackedLeague):
         """Every finished season's stat lines since 2021, for dynasty injury
         history. `None` for other formats, and when any season can't be
-        fetched: values then go without injury history rather than with part
-        of it."""
+        fetched and never was: values then go without injury history rather
+        than with part of it."""
         if lg.resolved_format != "dynasty":
             return None
+        caches = {season: _player_history_cache_for(season)
+                  for season in range(2021, lg.season)}
 
         def _load() -> dict:
             return {
-                season: _player_history_cache_for(season).get(
+                season: cache.get(
                     lambda season=season: player_history_mod.fetch_season(sleeper, season))
-                for season in range(2021, lg.season)
+                for season, cache in caches.items()
             }
 
-        return _unless_recently_failed(
-            ("past seasons", lg.season), _load,
+        def _last_copy() -> dict | None:
+            if not all(cache.has_value() for cache in caches.values()):
+                return None
+            return {season: cache.value for season, cache in caches.items()}
+
+        return _load_or_last_copy(
+            ("past seasons", lg.season), _load, _last_copy,
             f"past-season stats fetch failed for {lg.league_key} -- "
-            "valuing without injury history")
+            "using the last copy, or no injury history if there is none")
 
     def _points_so_far(
         lg: TrackedLeague, through_week: int, league_points: dict[str, float],
@@ -596,7 +608,8 @@ def create_app() -> FastAPI:
         In a Sleeper league the weekly stats win, and the league's number
         fills in for a player missing from them. In an ESPN league ESPN's
         number wins, because our ESPN scoring table is incomplete for kickers
-        and defenses. Without the stats it is `league_points` alone."""
+        and defenses. If the stats were never fetched it is `league_points`
+        alone."""
         if through_week == 0:
             return league_points
 
@@ -610,11 +623,12 @@ def create_app() -> FastAPI:
             finally:
                 sleeper.close()
 
-        stats = _unless_recently_failed(
+        cache = _season_to_date_cache_for(lg.season, through_week)
+        stats = _load_or_last_copy(
             ("season to date", lg.season, through_week),
-            lambda: _season_to_date_cache_for(lg.season, through_week).get(_fetch),
-            f"weekly stats fetch failed for {lg.season} -- "
-            "counting only the league's own points")
+            lambda: cache.get(_fetch), lambda: cache.value,
+            f"weekly stats fetch failed for {lg.season} -- using the last copy, "
+            "or only the league's own points if there is none")
         if stats is None:
             return league_points
         scored = {pid: scoring.score_stats(line, lg.scoring_settings)

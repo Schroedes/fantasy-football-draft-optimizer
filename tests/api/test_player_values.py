@@ -573,3 +573,58 @@ def test_weekly_stats_count_again_after_an_outage(monkeypatch, tmp_path):
     assert client.get(f"{base}/trade-targets").status_code == 200
 
     assert [actuals.get("p_rb2") for actuals in captured] == [88.0 * 9, 45.0]
+
+
+@pytest.mark.parametrize("feed, kept_for", [
+    ("/stats/nfl/regular/2026/", 3600),
+    ("/stats/nfl/regular/2023", 7 * 24 * 3600),
+], ids=["this season", "a past season"])
+def test_a_failed_refresh_keeps_the_last_copy(monkeypatch, tmp_path, caplog, feed, kept_for):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper")
+    outage = [None]
+    monkeypatch.setattr(
+        "ffdo.ingest.client.SleeperClient",
+        lambda *a, **k: _DynastyClient(calls, outage[0], _WEEKLY))
+    clock = _clocked_caches(monkeypatch)
+    inputs = []
+    real_roster_value = ros_value.roster_value
+
+    def _spy(*args, **kwargs):
+        inputs.append((dict(kwargs["actuals"]), kwargs["history"]))
+        return real_roster_value(*args, **kwargs)
+
+    monkeypatch.setattr(ros_value, "roster_value", _spy)
+    client = TestClient(create_app())
+
+    def _load_page(at):
+        """Whether the page asked for `feed`, and how many warnings it logged."""
+        clock[0] = at
+        calls.clear()
+        caplog.clear()
+        assert client.get(f"{base}/season").status_code == 200
+        return (any(feed in c for c in calls),
+                len([r for r in caplog.records if "stats" in r.getMessage()]))
+
+    assert _load_page(0.0) == (True, 0)
+    outage[0] = feed
+    expired = kept_for + 1.0
+    assert _load_page(expired) == (True, 1)
+    assert _load_page(expired + 899) == (False, 0)
+    outage[0] = None
+    assert _load_page(expired + 901) == (True, 0)
+
+    assert inputs[0][0]["p_rb"] == 90.0
+    assert inputs[0][1]["p_rb"]
+    assert inputs == [inputs[0]] * 4
+
+
+@pytest.mark.parametrize("answer", [None, {"error": "oops"}, [None], _NOT_JSON],
+                         ids=["null", "object", "null row", "non-JSON"])
+@pytest.mark.parametrize("provider", ["sleeper", "espn"])
+@pytest.mark.parametrize("screen", ["lineup", "home-summary"])
+def test_malformed_weekly_projections_502_when_espn_has_none_either(
+        monkeypatch, tmp_path, screen, provider, answer):
+    base, _calls = _seed_dynasty(
+        monkeypatch, tmp_path, provider, broken={"/projections/nfl/2026/10": answer})
+
+    assert TestClient(create_app()).get(f"{base}/{screen}").status_code == 502

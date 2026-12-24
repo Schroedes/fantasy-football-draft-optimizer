@@ -1,5 +1,7 @@
 """`GET /api/leagues/{league_key}/lineup` -- this week's optimal-lineup diff."""
 
+import json
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -544,14 +546,20 @@ def _espn_weekly(monkeypatch, players):
                         lambda season, week: players)
 
 
-def _without_sleeper_weekly_projections(monkeypatch):
-    """Everything else on Sleeper still answers."""
+_OUTAGE = RuntimeError("GET ... failed after 4 attempts")
+
+
+def _without_sleeper_weekly_projections(monkeypatch, answer=_OUTAGE):
+    """Sleeper's weekly projections give `answer`, or raise it if it is an
+    error. Everything else on Sleeper still answers."""
     base = _recording_client()
 
     class _C(base):
         def get_json(self, url, *a, **k):
             if f"{PROJECTIONS}/2026/10" in url:
-                raise RuntimeError("GET ... failed after 4 attempts")
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
             return super().get_json(url, *a, **k)
 
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _C)
@@ -618,9 +626,14 @@ def test_lineup_uses_sleeper_alone_and_asks_espn_once_while_it_is_down(monkeypat
     assert calls == [(2026, 10)]
 
 
-def test_lineup_uses_espn_alone_while_sleepers_weekly_feed_is_down(monkeypatch, tmp_path):
+@pytest.mark.parametrize("answer", [
+    _OUTAGE, None, {"error": "oops"}, [None],
+    json.JSONDecodeError("Expecting value", "<html>", 0),
+], ids=["outage", "null", "object", "null row", "non-JSON"])
+def test_lineup_uses_espn_alone_while_sleepers_weekly_feed_is_down(
+        monkeypatch, tmp_path, caplog, answer):
     _seed(monkeypatch, tmp_path, _tracked())
-    _without_sleeper_weekly_projections(monkeypatch)
+    _without_sleeper_weekly_projections(monkeypatch, answer)
     _espn_weekly(monkeypatch, [
         _espn_entry("R B", 2, {"24": 90.0}),
         _espn_entry("R B2", 2, {"24": 40.0}),
@@ -631,6 +644,7 @@ def test_lineup_uses_espn_alone_while_sleepers_weekly_feed_is_down(monkeypatch, 
     assert res.status_code == 200
     rb_row = next(d for d in res.json()["diff"] if d["slot_label"] == "RB")
     assert rb_row["current"]["value"] == 5.0
+    assert "Sleeper failed for week 10" in caplog.text
 
 
 @pytest.mark.parametrize("espn_players", [None, []])
