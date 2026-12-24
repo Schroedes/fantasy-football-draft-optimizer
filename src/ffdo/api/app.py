@@ -135,6 +135,11 @@ def _moves_json(row, league, profiles: dict) -> list[dict]:
             for pid, slot in row.moves]
 
 
+def _starts_two_qbs(league) -> bool:
+    slots = league.starting_slots
+    return "SUPER_FLEX" in slots or slots.count("QB") >= 2
+
+
 def _adp_formats(league) -> tuple[str, ...]:
     """Sleeper's redraft ADP columns for this league, closest format first.
 
@@ -148,9 +153,7 @@ def _adp_formats(league) -> tuple[str, ...]:
         by_scoring = ("half_ppr", "ppr", "std")
     else:
         by_scoring = ("std", "half_ppr", "ppr")
-    slots = league.starting_slots
-    two_qb = "SUPER_FLEX" in slots or slots.count("QB") >= 2
-    return ("2qb", *by_scoring) if two_qb else by_scoring
+    return ("2qb", *by_scoring) if _starts_two_qbs(league) else by_scoring
 
 
 def _adp_means(adp_data: dict, league) -> dict[str, float]:
@@ -297,7 +300,7 @@ def create_app() -> FastAPI:
     from ffdo.api import player_values as player_values_mod
     from ffdo.domain import models as models_mod
     from ffdo.domain.constants import (
-        FAAB_BID_CURVE, PICK_VALUE_CURVE)
+        FAAB_BID_CURVE, OFFENSE_POSITIONS, PICK_VALUE_CURVE)
     from ffdo.domain.models import DraftPickAsset
     from ffdo.engine import auction, scoring, vor
     from ffdo.engine import chopped as chopped_mod
@@ -308,6 +311,7 @@ def create_app() -> FastAPI:
     from ffdo.engine import trade_value as trade_value_mod
     from ffdo.engine import trade_targets as trade_targets_mod
     from ffdo.engine import matchup_score as matchup_score_mod
+    from ffdo.engine.dynasty_market import DynastyMarket
     from ffdo.ingest.sleeper import matchups as matchups_mod
     from ffdo.ingest import actuals as actuals_mod
     from ffdo.ingest import client as client_mod
@@ -319,6 +323,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest import nfl_state as nfl_state_mod
     from ffdo.ingest import players as players_mod
     from ffdo.ingest import projections as proj_mod
+    from ffdo.ingest import rosteraudit as rosteraudit_mod
     from ffdo.ingest import rosters as rosters_mod
     from ffdo.ingest import teams as teams_mod
     from ffdo.ingest.espn import actuals as espn_actuals_mod
@@ -419,6 +424,8 @@ def create_app() -> FastAPI:
     # In the background, because reading a room's past auctions takes about
     # twenty requests and the live board must not wait for them.
     room_curves: dict[tuple, BackgroundValue] = {}
+    # Keyed by tight-end premium, the only setting with its own list.
+    dynasty_market_feeds: dict[bool, BackgroundValue] = {}
 
     def _projections_cache_for(season: int) -> _TTLCache:
         return projections_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -599,6 +606,48 @@ def create_app() -> FastAPI:
             ttl_seconds=24 * 3600, retry_seconds=900))
         # Shorter than the board's three-second poll, so requests never pile up.
         return curve.get(wait=2.0)
+
+    def _dynasty_market(lg: TrackedLeague, profiles: dict) -> DynastyMarket | None:
+        """Market prices in the league's format. `None` if it isn't a dynasty
+        league, or if they have never loaded."""
+        if lg.resolved_format != "dynasty":
+            return None
+        # Half a point per catch is the usual premium. Nearer to none counts as none.
+        te_premium = lg.scoring_settings.get("bonus_rec_te", 0.0) >= 0.25
+        feed = dynasty_market_feeds.setdefault(te_premium, BackgroundValue(
+            lambda: rosteraudit_mod.fetch(te_premium=te_premium), "dynasty market values",
+            ttl_seconds=24 * 3600, retry_seconds=300)).get(wait=8.0)
+        if feed is None:
+            return None
+        players, picks = (
+            (feed.superflex, feed.superflex_picks) if _starts_two_qbs(lg)
+            else (feed.one_qb, feed.one_qb_picks))
+        # The feed ranks defensive players too.
+        return DynastyMarket(
+            {pid: value for pid, value in players.items()
+             if pid in profiles and profiles[pid].position in OFFENSE_POSITIONS}, picks)
+
+    def _market_note(lg: TrackedLeague, market: DynastyMarket | None) -> dict:
+        """For the response of any screen that shows market ranks: the credit
+        its terms ask for, or that there are none. Empty outside dynasty."""
+        if lg.resolved_format != "dynasty":
+            return {}
+        return {"market": {"available": market is not None, "source": rosteraudit_mod.ATTRIBUTION}}
+
+    def _trade_suggestions(lg, you, partners, ctx, market, *,
+                           already_yours=frozenset(), already_theirs=frozenset()) -> list:
+        """None for a dynasty league without market prices: nothing would stop
+        a suggestion from costing far too much."""
+        if lg.resolved_format == "dynasty" and market is None:
+            return []
+        rosters, valued, _profiles, free_agent_ids, your_picks = ctx
+        found = trade_targets_mod.suggest(
+            you, partners, rosters, valued, lg, free_agent_ids, your_picks,
+            pick_curve=PICK_VALUE_CURVE, current_season=lg.season, round_size=lg.num_teams,
+            already_selected_yours=already_yours, already_selected_theirs=already_theirs,
+            market=market)
+        # Swaps are plentiful, so the home card counts only those worth showing.
+        return found if market is None else found[:10]
 
     def _season_proj_anchor_for(season: int) -> _TTLCache:
         return season_proj_anchor_caches.setdefault(
@@ -2251,6 +2300,8 @@ def create_app() -> FastAPI:
             lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
             league_points=actuals, season_stats=season_stats)
 
+        market = _dynasty_market(lg, profiles)
+
         picks_by_owner: dict[int, list] = {}
         if capital:
             for asset in capital:
@@ -2261,11 +2312,14 @@ def create_app() -> FastAPI:
             if prof is None:
                 return None
             vp = valued.get(pid)
-            return {"player_id": pid, "name": prof.full_name, "position": prof.position,
-                    "value": round(trade_value_mod.player_value(vp), 1) if vp is not None else 0.0}
+            row = {"player_id": pid, "name": prof.full_name, "position": prof.position,
+                   "value": round(trade_value_mod.player_value(vp), 1) if vp is not None else 0.0}
+            if market is not None:
+                row["market_rank"] = market.rank(pid)
+            return row
 
         def _pick_row(asset) -> dict:
-            return {
+            row = {
                 "label": asset.label,
                 "value": round(pick_value_mod.slot_value(
                     asset, PICK_VALUE_CURVE, current_season=lg.season,
@@ -2275,6 +2329,9 @@ def create_app() -> FastAPI:
                 "current_owner_roster_id": asset.current_owner_roster_id,
                 "original_roster_id": asset.original_roster_id,
             }
+            if market is not None:
+                row["market_rank"] = market.package_rank((), [asset], round_size=lg.num_teams)
+            return row
 
         teams = []
         for r in rosters:
@@ -2295,7 +2352,7 @@ def create_app() -> FastAPI:
             })
         teams.sort(key=lambda t: (not t["is_you"], t["team_name"]))
 
-        return {"teams": teams}
+        return {"teams": teams, **_market_note(lg, market)}
 
     def _load_trade_targets_context(lg):
         """Rosters, valuations, player profiles, free-agent ids, and your
@@ -2344,22 +2401,39 @@ def create_app() -> FastAPI:
 
         return rosters, valued, profiles, free_agent_ids, your_picks
 
-    def _suggestion_json(s, valued, profiles) -> dict:
+    def _suggestions_json(suggestions, valued, profiles, market, round_size) -> list[dict]:
+        our_ranks = market.our_ranks(valued) if market is not None else {}
+        return [_suggestion_json(s, valued, profiles, market, our_ranks, round_size)
+                for s in suggestions]
+
+    def _suggestion_json(s, valued, profiles, market, our_ranks, round_size) -> dict:
         def _player_row(pid: str) -> dict:
             prof = profiles.get(pid)
             vp = valued.get(pid)
-            return {
+            row = {
                 "player_id": pid,
                 "name": prof.full_name if prof else pid,
                 "position": prof.position if prof else "",
                 "value": round(vp.vor, 1) if vp is not None else 0.0,
             }
+            if market is not None:
+                row["our_rank"], row["market_rank"] = our_ranks[pid], market.rank(pid)
+            return row
 
         def _pick_row(pick) -> dict:
-            return {"label": pick.label, "season": pick.season, "round": pick.round,
-                    "original_roster_id": pick.original_roster_id}
+            row = {"label": pick.label, "season": pick.season, "round": pick.round,
+                   "original_roster_id": pick.original_roster_id}
+            if market is not None:
+                row["market_rank"] = market.package_rank((), [pick], round_size=round_size)
+            return row
 
-        return {
+        if s.is_market_swap:
+            why = "The market prices them about the same, but we value yours less."
+        else:
+            why = (f"Fills your {s.target_position} need -- they're deep at "
+                   f"{s.target_position} and thin at {s.offer_position}, "
+                   f"where you have surplus.")
+        body = {
             "partner_roster_id": s.partner_roster_id,
             "partner_team_name": s.partner_team_name,
             "target_players": [_player_row(pid) for pid in s.target_player_ids],
@@ -2369,10 +2443,12 @@ def create_app() -> FastAPI:
             "offer_value": s.offer_value,
             "net_value_gain": s.net_value_gain,
             "differential": s.differential,
-            "why": (f"Fills your {s.target_position} need -- they're deep at "
-                    f"{s.target_position} and thin at {s.offer_position}, "
-                    f"where you have surplus."),
+            "why": why,
         }
+        if market is not None:
+            body["offer_market_rank"] = market.package_rank(
+                s.offer_player_ids, s.offer_picks, round_size=round_size)
+        return body
 
     def _home_summary_espn(lg: TrackedLeague) -> dict:
         """ESPN's command-center card: record, power rank, the
@@ -2672,13 +2748,9 @@ def create_app() -> FastAPI:
                     "opponent_projected": round(opp_score, 1),
                 }
 
-        trade_suggestion_count = 0
-        for partner_roster in rosters:
-            if partner_roster.roster_id == you.roster_id:
-                continue
-            trade_suggestion_count += len(trade_targets_mod.suggest_for_team(
-                you, partner_roster, rosters, valued, lg, free_agent_ids, your_picks,
-                pick_curve=PICK_VALUE_CURVE, current_season=lg.season, round_size=lg.num_teams))
+        partners = [r for r in rosters if r.roster_id != you.roster_id]
+        trade_suggestion_count = len(_trade_suggestions(
+            lg, you, partners, ctx, _dynasty_market(lg, profiles)))
 
         flags = {}
         swaps = sum(1 for d in diff_rows if d.status == "suggested_swap")
@@ -2715,7 +2787,7 @@ def create_app() -> FastAPI:
         ctx = _load_trade_targets_context(lg)
         if ctx is None:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again")
-        rosters, valued, profiles, free_agent_ids, your_picks = ctx
+        rosters, valued, profiles, _free_agent_ids, _your_picks = ctx
 
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         partner_roster = next(
@@ -2728,19 +2800,19 @@ def create_app() -> FastAPI:
         already_yours = frozenset(side_a.get("player_ids", []))
         already_theirs = frozenset(side_b.get("player_ids", []))
 
-        suggestions = trade_targets_mod.suggest_for_team(
-            you_roster, partner_roster, rosters, valued, lg, free_agent_ids, your_picks,
-            pick_curve=PICK_VALUE_CURVE, current_season=lg.season, round_size=lg.num_teams,
-            already_selected_yours=already_yours, already_selected_theirs=already_theirs)
-
-        return {"suggestions": [_suggestion_json(s, valued, profiles) for s in suggestions]}
+        market = _dynasty_market(lg, profiles)
+        suggestions = _trade_suggestions(
+            lg, you_roster, [partner_roster], ctx, market,
+            already_yours=already_yours, already_theirs=already_theirs)
+        return {"suggestions": _suggestions_json(
+                    suggestions, valued, profiles, market, lg.num_teams),
+                **_market_note(lg, market)}
 
     @app.get("/api/leagues/{league_key}/trade-targets")
     def get_trade_targets(league_key: str) -> dict:
         """League-wide "who should I target" browse (spec (D)) -- your real
         current roster against every other team, nothing pre-selected.
-        Merges every team's suggest_for_team() output, top 10 by net value
-        gain."""
+        Top 10 by net value gain."""
         lg = _load_league(league_key)
         if lg.provider != "sleeper":
             raise HTTPException(status_code=400, detail="Trade targets are Sleeper-only for now")
@@ -2748,23 +2820,17 @@ def create_app() -> FastAPI:
         ctx = _load_trade_targets_context(lg)
         if ctx is None:
             raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again")
-        rosters, valued, profiles, free_agent_ids, your_picks = ctx
+        rosters, valued, profiles, _free_agent_ids, _your_picks = ctx
 
         you_roster = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you_roster is None:
             return {"suggestions": []}
 
-        all_suggestions = []
-        for partner_roster in rosters:
-            if partner_roster.roster_id == you_roster.roster_id:
-                continue
-            all_suggestions.extend(trade_targets_mod.suggest_for_team(
-                you_roster, partner_roster, rosters, valued, lg, free_agent_ids, your_picks,
-                pick_curve=PICK_VALUE_CURVE, current_season=lg.season, round_size=lg.num_teams))
-
-        all_suggestions.sort(key=lambda s: -s.net_value_gain)
-        top = all_suggestions[:10]
-        return {"suggestions": [_suggestion_json(s, valued, profiles) for s in top]}
+        market = _dynasty_market(lg, profiles)
+        partners = [r for r in rosters if r.roster_id != you_roster.roster_id]
+        top = _trade_suggestions(lg, you_roster, partners, ctx, market)[:10]
+        return {"suggestions": _suggestions_json(top, valued, profiles, market, lg.num_teams),
+                **_market_note(lg, market)}
 
     @app.get("/api/leagues/{league_key}/trades")
     def get_trades(league_key: str) -> dict:

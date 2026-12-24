@@ -562,6 +562,10 @@ function renderTargets() {
     return `<div class="lineup-error">${escapeHtml(_targetsData.error)}</div>`;
   }
   const items = _targetsData.suggestions || [];
+  const market = _targetsData.market;
+  if (market && !market.available) {
+    return `<div class="lineup-empty">Market ranks couldn't be loaded, so there's no way to check what a trade should cost. Try again in a few minutes.</div>`;
+  }
   if (items.length === 0) {
     return `<div class="lineup-empty">No trade targets clear both the fairness and value-gain bar right now.</div>`;
   }
@@ -580,9 +584,41 @@ function renderTargets() {
         <span class="target-why">${escapeHtml(s.why)}</span>
         <span class="target-gain">+${s.net_value_gain.toFixed(1)} value</span>
       </div>
+      ${market ? marketRanksHTML(s) : ""}
     </div>`;
   }).join("");
-  return `<div class="lineup-list">${rows}</div>`;
+  const legend = market ? `<p class="legend">Ranks cover QB, RB, WR and TE.
+    No trade here costs far more than market price. The swaps were tested on trades made before a season,
+    so treat mid-season ones as ideas. ${marketCreditHTML(market)}</p>` : "";
+  return `<div class="lineup-list">${rows}</div>${legend}`;
+}
+
+// Our rank beside the market's for everyone in a dynasty suggestion. A
+// package also gets the rank of one player worth as much as all of it.
+function marketRanksHTML(s) {
+  const row = (side, label, ours, theirs) => `
+    <span class="market-side">${side}</span>
+    <span>${escapeHtml(label)}</span>
+    <span class="market-rank">${ours == null ? "&mdash;" : ours}</span>
+    <span class="market-rank">${theirs == null ? "&mdash;" : theirs}</span>`;
+  const rows = [
+    ...s.target_players.map(p => row("Get", p.name, p.our_rank, p.market_rank)),
+    ...s.offer_players.map(p => row("Give", p.name, p.our_rank, p.market_rank)),
+    ...s.offer_picks.map(p => row("Give", `${p.season} ${p.label}`, null, p.market_rank)),
+  ];
+  if (s.offer_players.length + s.offer_picks.length > 1) {
+    rows.push(row("", "All you give, together", null, s.offer_market_rank));
+  }
+  return `<div class="market-ranks">
+    <span></span><span></span>
+    <span class="market-head">Our rank</span><span class="market-head">Market rank</span>
+    ${rows.join("")}
+  </div>`;
+}
+
+// RosterAudit's terms ask for this wherever their values are shown.
+function marketCreditHTML(market) {
+  return `Market ranks by <a href="${escapeHtml(market.source.url)}" target="_blank" rel="noopener">${escapeHtml(market.source.label)}</a>.`;
 }
 
 function onTargetRowClick(index) {
@@ -1015,6 +1051,7 @@ function tbRowHTML(item, side, key, sel, isPick) {
       <span class="tb-player-name">${escapeHtml(label)}</span>
       ${chip}
     </span>
+    ${item.market_rank != null ? `<span class="tb-row-market">Mkt #${item.market_rank}</span>` : ""}
     <span class="tb-row-value">${item.value.toFixed(1)}</span>
   </label>`;
 }
@@ -1125,10 +1162,13 @@ function tbSuggestionsHTML() {
   const items = _tbSuggestions.suggestions || [];
   const updating = _tbSuggestionsPending ? "updating" : "";
   if (items.length === 0) {
+    const noMarket = _tbSuggestions.market && !_tbSuggestions.market.available;
     return `
       <div class="tb-suggestions ${updating}">
         <p class="tb-section-label">Suggested additions</p>
-        <p class="tb-empty">No additional players clear both the fairness and value-gain bar right now.</p>
+        <p class="tb-empty">${noMarket
+          ? "Market ranks couldn't be loaded, so there's no way to check what a trade should cost."
+          : "No additional players clear both the fairness and value-gain bar right now."}</p>
       </div>`;
   }
   const rows = items.map((s, i) => {
@@ -1141,6 +1181,7 @@ function tbSuggestionsHTML() {
         <span class="tb-suggestion-arrow">&harr;</span>
         <span class="tb-suggestion-give">offer ${offers}</span>
         <span class="tb-suggestion-gain">+${s.net_value_gain.toFixed(1)} value</span>
+        ${_tbSuggestions.market ? marketRanksHTML(s) : ""}
       </div>
       <button class="tb-add-btn" type="button" data-tb-add-suggestion="${i}">Add to trade</button>
     </div>`;
@@ -1211,7 +1252,7 @@ function renderTradeBuilderModal() {
       ${tbNeedsHTML()}
       ${tbSuggestionsHTML()}
       <div class="tb-foot">
-        <p class="tb-hint">This is a what-if calculator only &mdash; nothing here is saved. Real completed trades still show up in the ledger below once they happen.</p>
+        <p class="tb-hint">${_tradeBuilderData.market && _tradeBuilderData.market.available ? `${marketCreditHTML(_tradeBuilderData.market)} ` : ""}This is a what-if calculator only &mdash; nothing here is saved. Real completed trades still show up in the ledger below once they happen.</p>
         <button class="tb-done-btn" type="button" data-tb-close>Done</button>
       </div>
     </div>`);
