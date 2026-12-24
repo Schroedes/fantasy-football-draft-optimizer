@@ -169,6 +169,15 @@ def _hypothetical_rosters(
             (set(theirs.player_ids) - selected_theirs) | selected_yours)))
 
 
+def _hurt(entries: Iterable[RosterEntry], valued: Mapping[str, ValuedPlayer]) -> frozenset[str]:
+    """Players to leave out when comparing our value with the market's: it
+    knows how bad an injury is, and we don't, so every one of them would look
+    like a bargain."""
+    return frozenset(
+        pid for entry in entries for pid in entry.player_ids
+        if pid in valued and valued[pid].profile.injury_status in INJURY_OUT_STATUSES)
+
+
 def _costs_too_much(
     market: DynastyMarket,
     target_ids: Sequence[str],
@@ -207,6 +216,8 @@ def suggest_for_team(
     their_needs = roster_needs.position_needs(their_hypo, all_rosters, valued, league)
 
     excluded = already_selected_yours | already_selected_theirs
+    if market is not None:
+        excluded |= _hurt((your_roster, their_roster), valued)
 
     target_positions = [
         pos for pos in _POSITIONS
@@ -285,13 +296,10 @@ def _market_swaps(
     """Every one-for-one trade where the partner gets the player the market
     ranks at least as high, and you get the one we value more.
 
-    Leaves out players who are hurt: we value them at zero, even in dynasty,
-    because they can't play now. The market prices the years after that, so
-    giving one away would always look like a bargain."""
+    `excluded` should include anyone hurt, see `_hurt`."""
     def tradeable(entry: RosterEntry) -> list[tuple[str, int]]:
         return [(pid, rank) for pid in entry.player_ids
                 if pid in valued and pid not in excluded
-                and valued[pid].profile.injury_status not in INJURY_OUT_STATUSES
                 and (rank := market.rank(pid)) is not None]
 
     def depth(entry: RosterEntry) -> Counter[str]:
@@ -377,8 +385,9 @@ def suggest(
         if market is not None:
             yours, theirs = _hypothetical_rosters(
                 your_roster, partner, already_selected_yours, already_selected_theirs)
-            found += _market_swaps(yours, theirs, valued, market,
-                                   already_selected_yours | already_selected_theirs)
+            found += _market_swaps(
+                yours, theirs, valued, market,
+                already_selected_yours | already_selected_theirs | _hurt((yours, theirs), valued))
     if market is not None:
         return _varied(found)
     return sorted(found, key=lambda s: -s.net_value_gain)

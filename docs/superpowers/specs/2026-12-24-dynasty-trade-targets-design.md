@@ -37,7 +37,7 @@ The app is non-commercial. If that changes, the terms have to be checked again. 
 **Two kinds of suggestion:**
 
 - **Market swaps (new, my call to add).** One player for one player, as tested: the partner gets the player the market ranks at least as high, you get the one we value more. Nobody drops below 2 QB, 3 RB, 4 WR and 1 TE, and you only offer players in the market's top 250, as in the research.
-  Players who are out or on injured reserve are left out. The app values them at zero even in dynasty, so without this it offered Lamar Jackson (on IR, 25th in the market) for whoever it could get.
+  Players who are out or on injured reserve are left out. The market knows how bad an injury is and the app doesn't, so every injured player would look like a bargain.
 - **Need fits (today's).** Unchanged, except that every player must have a market rank and the price must be inside the limit.
 
 Both go into one list, by value gained. Each target appears once and each of your players at most twice, so one mispriced player can't fill the list (my call).
@@ -49,7 +49,7 @@ Both go into one list, by value gained. Each target appears once and each of you
 ## Limits
 
 - The research made these trades before each season, with preseason values. During a season our values also follow points scored so far, which wasn't tested. The Targets tab says so.
-- Our values also drop for games already missed, so a player back from a long injury can look too cheap to keep. Fixing how dynasty values treat injuries would change every dynasty screen, so it is left for its own pull request.
+- How dynasty values treat injuries was fixed separately: see `2026-12-24-dynasty-injury-value-design.md`.
 
 ## Approaches considered
 

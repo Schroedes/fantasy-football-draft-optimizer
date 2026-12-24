@@ -758,10 +758,10 @@ def create_app() -> FastAPI:
             f"past-season stats fetch failed for {lg.league_key} -- "
             "using the last copy, or no injury history if there is none")
 
-    def _points_so_far(
-        lg: TrackedLeague, through_week: int, league_points: dict[str, float],
-    ) -> dict[str, float]:
-        """Every player's points after `through_week` weeks, for valuation:
+    def _season_so_far(
+        lg: TrackedLeague, through_week: int, league_points: dict[str, float], profiles: dict,
+    ) -> tuple[dict[str, float], dict[str, tuple[int, int]] | None]:
+        """Every player's points and (games played, games missed) after `through_week` weeks, for valuation:
         `league_points` only covers rostered players, and in a Sleeper league
         only the weeks somebody rostered them.
 
@@ -769,9 +769,9 @@ def create_app() -> FastAPI:
         fills in for a player missing from them. In an ESPN league ESPN's
         number wins, because our ESPN scoring table is incomplete for kickers
         and defenses. If the stats were never fetched it is `league_points`
-        alone."""
+        alone, and nobody knows the games."""
         if through_week == 0:
-            return league_points
+            return league_points, None
 
         def _fetch() -> dict[str, dict[str, float]]:
             # Its own client: the ESPN pages only learn the week after
@@ -790,12 +790,19 @@ def create_app() -> FastAPI:
             f"weekly stats fetch failed for {lg.season} -- using the last copy, "
             "or only the league's own points if there is none")
         if stats is None:
-            return league_points
+            return league_points, None
+        # A team's own line, its defense, counts the games it has played. A
+        # player's can't: he has none for weeks when he was ruled out.
+        games = {}
+        for pid, profile in profiles.items():
+            if profile.team in stats:
+                played = int(stats.get(pid, {}).get("gp", 0))
+                games[pid] = (played, max(0, int(stats[profile.team].get("gp", 0)) - played))
         scored = {pid: scoring.score_stats(line, lg.scoring_settings)
                   for pid, line in stats.items()}
         if lg.provider == "espn":
-            return {**scored, **league_points}
-        return {**league_points, **scored}
+            return {**scored, **league_points}, games
+        return {**league_points, **scored}, games
 
     def _rest_of_season_values(
         lg: TrackedLeague, through_week: int, *, proj_anchor: dict, profiles: dict,
@@ -810,9 +817,10 @@ def create_app() -> FastAPI:
             weekly = _projections_through(
                 lg.season, coming_week, espn_id_index=espn_id_index, profiles=profiles)
             adp = _adp_means(season_adp.get(lg.season, {}), lg)
+        points, games = _season_so_far(lg, through_week, league_points, profiles)
         return player_values_mod.rest_of_season_values(
             lg, season_proj=proj_anchor, profiles=profiles,
-            actuals=_points_so_far(lg, through_week, league_points),
+            actuals=points, games=games,
             through_week=through_week, season_stats=season_stats,
             weekly=weekly, adp=adp)
 
@@ -2959,7 +2967,7 @@ def create_app() -> FastAPI:
             evaluation = trade_value_mod.evaluate_trade(
                 side_a, side_b, valued_players=valued, pick_curve=PICK_VALUE_CURVE,
                 current_season=lg.season, round_size=lg.num_teams)
-            # The league's own points, not `_points_so_far`: the scorecard
+            # The league's own points, not `_season_so_far`: the scorecard
             # compares the ledger against league points.
             banked_a = {pid: actuals.get(pid, 0.0) for pid in trade.roster_a_gets}
             banked_b = {pid: actuals.get(pid, 0.0) for pid in trade.roster_b_gets}

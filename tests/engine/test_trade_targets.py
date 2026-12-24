@@ -437,7 +437,7 @@ def test_swap_needs_us_to_value_him_more():
 
 @pytest.mark.parametrize("hurt", ["IR", "Out"])
 def test_swap_leaves_out_injured_players(hurt):
-    # We value an injured player at zero, so he would look like a free chip.
+    # The market knows how bad the injury is, and we don't.
     mine = _vp("mine", "WR", -90)
     mine = replace(mine, profile=replace(mine.profile, injury_status=hurt))
     valued = {"mine": mine, "his": _vp("his", "WR", 60)}

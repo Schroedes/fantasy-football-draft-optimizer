@@ -13,7 +13,9 @@ redraft/keeper: value = level * weeks left, where level is points per week and
 dynasty:        value = dynasty_value.annuity_value(current_full, ...), where
                 current_full is a full season at the pace estimate. The
                 research tested the half-and-half only for this season's
-                points, so dynasty doesn't use it.
+                points, so dynasty doesn't use it. An injury costs a player
+                the rest of this season at most, and games he missed don't
+                lower his pace -- see `_dynasty_season_value`.
 Then engine.vor.compute puts it on a value-over-replacement scale
 (redraft/keeper also folds in a durability adjustment once promoted --
 see engine/adjustments.py -- via vor.compute's existing `adjustments` kwarg).
@@ -47,6 +49,29 @@ def _blended_full_season(
     pace_full = (banked / weeks_played) * season_weeks
     w = weeks_played / (weeks_played + K)
     return preseason * (1.0 - w) + pace_full * w
+
+
+def _dynasty_season_value(
+    preseason: float, banked: float, profile: PlayerProfile, games: tuple[int, int] | None,
+    weeks_played: int, season_weeks: int,
+) -> tuple[float, float]:
+    """(a full healthy season, this season), in points.
+
+    `games` is (played, missed) so far. Missed games are left out of the pace
+    if the player is hurt now, or has a team, has played this season and isn't
+    a quarterback. Anyone else may simply have lost his job: the feed can't
+    tell a benched quarterback from one who was injured.
+    """
+    played, missed = games or (0, 0)
+    hurt = profile.injury_status in INJURY_OUT_STATUSES
+    if hurt or (played and profile.team and profile.position != "QB"):
+        weeks_counted = max(0, weeks_played - missed)
+    else:
+        weeks_counted = weeks_played
+    full = _blended_full_season(preseason, banked, weeks_counted, season_weeks)
+    if profile.injury_status != "IR":
+        return full, full  # out for a game or a few: no change to a five-year value
+    return full, full * min(1.0, weeks_played / season_weeks)
 
 
 def pace_level(preseason: float, banked: float, weeks_played: int) -> float:
@@ -114,8 +139,10 @@ def roster_value(
     age_curve: Mapping[str, Mapping[int, float]] | None = None,
     weekly: Sequence[Mapping[str, WeeklyProjection] | None] | None = None,
     adp: Mapping[str, float] | None = None,
+    games: Mapping[str, tuple[int, int]] | None = None,
 ) -> dict[str, ValuedPlayer]:
-    """`weekly` holds the projections for week 1 to the coming week, `None` for
+    """`games` is each player's (played, missed) so far, for dynasty only.
+    `weekly` holds the projections for week 1 to the coming week, `None` for
     a week that couldn't be fetched. Without the coming week's, value rests on
     pace alone. `adp` is in the league's format; without it, the preseason
     projection stands in. Neither is used in dynasty, or for kickers and
@@ -136,15 +163,17 @@ def roster_value(
         preseason = score_stats(proj.stats, league.scoring_settings)
         banked = float(actuals.get(pid, 0.0))
 
-        if not profile.active or profile.injury_status in INJURY_OUT_STATUSES:
+        if not profile.active:
             value_pts[pid] = 0.0
         elif is_dynasty:
-            current_full = _blended_full_season(
-                preseason, banked, weeks_played, season_weeks)
+            current_full, this_season = _dynasty_season_value(
+                preseason, banked, profile, (games or {}).get(pid), weeks_played, season_weeks)
             value_pts[pid] = dynasty_value.annuity_value(
                 current_full, profile,
                 (history or {}).get(pid, ()), age_curve or {},
-                current_season=league.season)
+                current_season=league.season, this_season=this_season)
+        elif profile.injury_status in INJURY_OUT_STATUSES:
+            value_pts[pid] = 0.0
         else:
             level = pace_level(preseason / GAMES, banked, weeks_played)
             if use_weekly and profile.position in OFFENSE_POSITIONS:
