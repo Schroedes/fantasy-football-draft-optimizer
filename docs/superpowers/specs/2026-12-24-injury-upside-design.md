@@ -64,7 +64,7 @@ So:
 
 **When a player is ruled out**, the feed drops his projection at once but can be slow to raise his teammates'. Charbonnet was ruled out on 2026-12-24, and Emanuel Wilson's projection only went from 7.0 to 7.4, so the tab offered him as the drop again. Now, until the teammates have risen by half of what they usually gain, the usual gain is used: last week's projection plus the share above. It applies to the first week a player misses.
 
-Replayed on real absences (weeks 2 to 17, 2019 to 2026), this was right on average while the feed was slow (raised to 7.1, really 6.9, feed 5.4). But it also fired for 17% of absences the feed had already priced in, and made those worse, quarterbacks most of all. Since 0.1.21:
+Replayed on real absences (weeks 2 to 17, 2019 to 2026), this was right on average while the feed was slow (raised to 7.1, really 6.9, feed 5.4). But it also fired for 17% of absences the feed had already priced in, and made those worse, quarterbacks most of all. Since 0.1.23:
 
 - Nobody is raised above what the absent player was projected for the week before.
 - For quarterbacks, the rise of every teammate counts, also one who had no projection the week before.
