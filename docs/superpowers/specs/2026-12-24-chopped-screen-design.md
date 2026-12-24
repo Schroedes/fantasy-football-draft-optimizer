@@ -77,6 +77,13 @@ From week 4 on, with at least four teams left, it shows if you're among the thir
 - One team is cut each week, as Sleeper's rules say.
 - FAAB left is the budget minus winning bids, as on the Waivers tab. FAAB moved in trades isn't counted.
 
+## Checked against the 2026 league
+
+Replaying the 12 weeks of the real 2026 Chopped league (13 teams):
+
+- With final scores in, it named the team Sleeper cut in all 12 weeks.
+- Before kickoff, the team that was cut had the highest risk in 6 of 12 weeks. Its log score was 1.67, against 1.88 for giving every team the same chance (lower is better). One season is too short to prove much.
+
 ## Files
 
 `engine/chopped.py` (new), `web/chopped/` (new), one route in `api/app.py`, one tab in `web/season/season.js`, and `scripts/fit_score_spread.py` (new).
