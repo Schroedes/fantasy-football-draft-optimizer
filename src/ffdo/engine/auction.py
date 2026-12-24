@@ -108,9 +108,11 @@ def fit_room_curve(past: Sequence[PastAuction], league) -> RoomCurve | None:
         return None
 
     def others_money(auction: PastAuction, prices: np.ndarray) -> float:
-        paid = sum(p for s, p in zip(auction.sales, prices) if s.position != "QB")
+        """Dollars above the minimum per team, for everyone but quarterbacks."""
+        paid = sum(p - MIN_BID for s, p in zip(auction.sales, prices) if s.position != "QB")
         return paid / auction.num_teams
 
+    different = [season for season in different if others_money(*season) > 0]
     usual = float(np.mean([others_money(*season) for season in alike]))
     adp, positions, starters, paid = [], [], [], []
     for auction, prices in alike + different:
@@ -147,7 +149,9 @@ def fit_room_curve(past: Sequence[PastAuction], league) -> RoomCurve | None:
         # better ADP: at the ends of the data a cubic can do either.
         curve = MIN_BID + np.clip(curve, 0.0, target.max())
         dollars[position] = np.maximum.accumulate(curve[::-1])[::-1]
-    return RoomCurve(seasons=tuple(sorted(auction.season for auction in past)), dollars=dollars)
+    return RoomCurve(
+        seasons=tuple(sorted(auction.season for auction, _ in alike + different)),
+        dollars=dollars)
 
 
 @dataclass(frozen=True, slots=True)

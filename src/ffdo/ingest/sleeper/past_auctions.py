@@ -7,8 +7,11 @@ draft time (see ffdo.ingest.projections), so it is safe to read years later.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any
+
+import httpx
 
 from ffdo.domain.constants import OFFENSE_POSITIONS
 from ffdo.domain.models import NON_STARTING_SLOTS, MarketADP, PastAuction, PastSale
@@ -19,6 +22,14 @@ from ffdo.ingest.draft import _as_int
 # A room that left more unspent than this didn't bid in earnest.
 _MIN_SHARE_SPENT = 0.85
 _MIN_SHARE_WITH_ADP = 0.5
+# With fewer, as when most players are kept, the top of the curve is a guess.
+_MIN_SALES_PER_TEAM = 6
+
+# A season Sleeper no longer has, or answers for in an unexpected shape. An
+# outage is not among them: it raises, so that the caller can try again.
+_UNREADABLE = (httpx.HTTPStatusError, KeyError, TypeError, ValueError, AttributeError)
+
+_log = logging.getLogger(__name__)
 
 
 def read(
@@ -35,11 +46,20 @@ def read(
     for _ in range(max_seasons):
         if previous is None:
             break
-        league = sleeper.get_json(f"{V1}/league/{previous}")
-        auction = _auction(sleeper, league, adp_means)
+        league_id = previous
+        try:
+            league = sleeper.get_json(f"{V1}/league/{league_id}")
+            previous = _previous(league)
+        except _UNREADABLE as exc:
+            _log.warning("Past league %s is unreadable: %r", league_id, exc)
+            break  # nothing says which league came before it
+        try:
+            auction = _auction(sleeper, league, adp_means)
+        except _UNREADABLE as exc:
+            _log.warning("Past auction of league %s is unreadable: %r", league_id, exc)
+            continue
         if auction is not None:
             out.append(auction)
-        previous = _previous(league)
     return out
 
 
@@ -69,7 +89,8 @@ def _auction(sleeper, league, adp_means) -> PastAuction | None:
         # Nobody bid on a keeper, so his price says nothing about the room.
         if details.get("position") in OFFENSE_POSITIONS and not pick.get("is_keeper"):
             sold.append((str(pick["player_id"]), details["position"], amount))
-    if not (sold and budget) or spent < _MIN_SHARE_SPENT * num_teams * budget:
+    if (not budget or spent < _MIN_SHARE_SPENT * num_teams * budget
+            or len(sold) < _MIN_SALES_PER_TEAM * num_teams):
         return None
 
     season = int(league["season"])

@@ -6,7 +6,6 @@ import csv
 import io
 import logging
 import re
-import threading
 import time
 import uuid
 from dataclasses import asdict, replace
@@ -19,6 +18,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
 from ffdo import recorder
+from ffdo.api.background_value import BackgroundValue
 from ffdo.api.draft_pick_ledger import DraftPickLedger
 from ffdo.api.lineup_ledger import LineupLedger
 from ffdo.api.store import LeagueStore
@@ -408,9 +408,9 @@ def create_app() -> FastAPI:
     # An hour, though the schedule rarely changes: the fallback table is
     # cached here too, so this also bounds how long an outage outlives itself.
     bye_week_caches: dict[int, _TTLCache] = {}
-    # A day: past auctions never change. See `_room_curve`.
-    room_curve_caches: dict[tuple, _TTLCache] = {}
-    room_curve_lock = threading.Lock()
+    # In the background, because reading a room's past auctions takes about
+    # twenty requests and the live board must not wait for them.
+    room_curves: dict[tuple, BackgroundValue] = {}
 
     def _projections_cache_for(season: int) -> _TTLCache:
         return projections_caches.setdefault(season, _TTLCache(ttl_seconds=3600))
@@ -542,30 +542,24 @@ def create_app() -> FastAPI:
     def _room_curve(league_id: str, lg) -> auction.RoomCurve | None:
         """What this Sleeper league usually pays at auction, or `None` if it
         has no comparable past auction or they can't be read."""
-        # The curve depends on the lineup and scoring too, and a commissioner
-        # can change both right up to the draft.
-        key = ("room_curve", league_id, lg.roster_positions, _adp_formats(lg))
-        cache = room_curve_caches.setdefault(key, _TTLCache(ttl_seconds=24 * 3600))
-
-        def _load() -> tuple[auction.RoomCurve | None]:
+        def _load() -> auction.RoomCurve | None:
             sleeper = client_mod.SleeperClient()
             try:
                 past = past_auctions_mod.read(
                     sleeper, league_id, adp_means=lambda market: _adp_means(market, lg))
             finally:
                 sleeper.close()
-            # In a tuple, because the cache takes a bare None for "not loaded".
-            return (auction.fit_room_curve(past, lg),)
+            return auction.fit_room_curve(past, lg)
 
-        # The first read takes several seconds and the board is polled every
-        # three, so without the lock each poll would start another.
-        with room_curve_lock:
-            loaded = _load_or_last_copy(
-                key, lambda: cache.get(_load),
-                lambda: cache.value,
-                f"past auctions of league {league_id} unavailable -- pricing "
-                "without them")
-        return loaded[0] if loaded else None
+        # The curve depends on the league's shape and scoring too, and a
+        # commissioner can change them right up to the draft.
+        key = (league_id, lg.num_teams, lg.roster_positions, _adp_formats(lg))
+        # A day, because past auctions never change.
+        curve = room_curves.setdefault(key, BackgroundValue(
+            _load, f"past auctions of league {league_id}",
+            ttl_seconds=24 * 3600, retry_seconds=900))
+        # Shorter than the board's three-second poll, so requests never pile up.
+        return curve.get(wait=2.0)
 
     def _season_proj_anchor_for(season: int) -> _TTLCache:
         return season_proj_anchor_caches.setdefault(

@@ -30,7 +30,9 @@ Paying up for stars, nomination advice (the report says don't build either), ESP
 
 - keepers, whose price was not bid;
 - a season that was a snake draft, or where under 85% of the money was spent;
-- a season where fewer than half the players sold have an ADP, because the rest would all look like last-round picks.
+- a season where fewer than half the players sold have an ADP, because the rest would all look like last-round picks;
+- a season with fewer than six such sales per team, as when most players are kept;
+- a season Sleeper no longer has or answers for in an unexpected shape. The other seasons still count.
 
 **Fit** (`engine/auction.py`). The curve from `scripts/research/pool_auction.py`: log dollars above $1 as a cubic in log ADP, with a level and slope for QB, RB and TE. ADP is taken relative to the league's number of starting spots, so a year with a different lineup still counts. Budgets are put on a $200 scale.
 
@@ -46,7 +48,7 @@ A past season with a different number of startable quarterbacks (P-Vegas was sup
 
 **On the board.** A "Bid $" column, a "Bid up to" figure and an "Our value / Room pays" line for the player on the block, and one line above the table naming the seasons used. None of these appear without past prices.
 
-**Speed and failure.** The curve is read once per league and kept for a day. If the read fails, the board uses today's prices, logs why, and tries again after 15 minutes. A failure never breaks the board.
+**Speed and failure.** Reading the history takes about twenty requests, so it runs in the background and is kept for a day. The first board waits up to two seconds for it; if it takes longer, the board opens with today's prices and switches over at the next poll. If Sleeper is down, the board keeps today's prices (or the last curve), logs why, and tries again after 15 minutes. A failure never breaks or stalls the board.
 
 ## Checks
 

@@ -82,6 +82,11 @@ def test_a_superflex_year_does_not_set_one_quarterback_prices():
     assert mixed.price(8, "RB") == pytest.approx(normal.price(8, "RB"), rel=0.15)
 
 
+def test_a_superflex_year_with_only_quarterback_sales_is_left_out():
+    odd = PastAuction(2025, 12, 200, SUPERFLEX, (PastSale("QB", 50, 3.0),))
+    assert auction.fit_room_curve([odd, _past(2024)], _league()).seasons == (2024,)
+
+
 def test_only_seasons_of_the_other_kind_means_no_curve():
     assert auction.fit_room_curve([_past(2025, SUPERFLEX)], _league()) is None
 
