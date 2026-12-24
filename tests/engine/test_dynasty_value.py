@@ -16,6 +16,14 @@ def _line(season, gp, **stats):
                           season_length=SEASON_LENGTH[season], stats=stats)
 
 
+def test_this_season_can_count_for_less_than_the_ones_after():
+    kw = dict(profile=_profile(), history=(), age_curve={}, current_season=2026)
+    full = dynasty_value.annuity_value(200.0, **kw)
+    none_left = dynasty_value.annuity_value(200.0, this_season=0.0, **kw)
+    assert full == pytest.approx(200.0)
+    assert 0.6 * full < none_left < 0.8 * full
+
+
 def test_no_age_returns_current_full_unchanged():
     profile = _profile(age=None)
     result = dynasty_value.annuity_value(150.0, profile, [], {}, current_season=2026)

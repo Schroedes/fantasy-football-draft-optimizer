@@ -271,3 +271,75 @@ def test_adp_replaces_the_preseason_projection_in_the_second_estimate():
     # Other players have an ADP and he doesn't: nobody drafted him.
     undrafted = _rb_points(weekly=weekly, adp={"other": 1.0})
     assert undrafted == pytest.approx((10 + 10) / 2 * 14)
+
+
+# ---- injuries and missed games in dynasty ----
+
+def _dynasty_points(*, position="RB", injury=None, team="X", banked=75.0, weeks=15,
+                    games=None, active=True):
+    """One player projected for about 290 points who has scored `banked`."""
+    profile = replace(_profile("p", position, injury=injury, active=active), team=team)
+    return ros_value.roster_value(
+        ["p"], _league(), resolved_format="dynasty", season_proj={"p": _proj("p", _RB_STATS)},
+        profiles={"p": profile}, actuals={"p": banked}, weeks_played=weeks,
+        games=None if games is None else {"p": games})["p"].projected_points
+
+
+def test_an_injured_dynasty_player_keeps_his_future_seasons():
+    healthy = _dynasty_points(games=(5, 0), weeks=5)
+    hurt = _dynasty_points(injury="IR", games=(5, 0), weeks=5)
+    # He loses the rest of this season, one of the six that count.
+    assert 0.7 * healthy < hurt < healthy
+
+
+@pytest.mark.parametrize("status", ["Out", "PUP", "Sus"])
+def test_a_shorter_absence_costs_a_dynasty_player_nothing(status):
+    assert _dynasty_points(injury=status, games=(5, 0), weeks=5) == _dynasty_points(
+        games=(5, 0), weeks=5)
+
+
+def test_injured_reserve_costs_less_the_less_of_the_season_is_left():
+    def share(weeks):
+        kw = dict(weeks=weeks, banked=15.0 * weeks, games=(weeks, 0))
+        return _dynasty_points(injury="IR", **kw) / _dynasty_points(**kw)
+    assert share(2) < share(10) < share(18) == 1.0
+
+
+def test_an_inactive_dynasty_player_is_still_worth_nothing():
+    assert _dynasty_points(active=False) == 0.0
+
+
+def test_games_missed_do_not_lower_a_dynasty_players_level():
+    # 15 points a game in both, though one of them missed ten games.
+    missed_ten = _dynasty_points(banked=75.0, games=(5, 10))
+    assert missed_ten > _dynasty_points(banked=75.0)
+    # Five games are weaker evidence than fifteen, so he sits nearer his projection.
+    five_weeks = _dynasty_points(banked=75.0, weeks=5)
+    assert missed_ten == pytest.approx(five_weeks)
+
+
+def test_a_player_who_missed_nothing_is_valued_as_before():
+    assert _dynasty_points(banked=200.0, games=(15, 0)) == _dynasty_points(banked=200.0)
+
+
+@pytest.mark.parametrize("kw", [
+    {"position": "QB", "games": (3, 12)},          # on the bench, as far as we can tell
+    {"games": (0, 15), "banked": 0.0},             # never played
+    {"games": (3, 12), "team": None},              # cut
+])
+def test_games_missed_count_against_a_healthy_player_who_may_have_lost_his_job(kw):
+    assert _dynasty_points(**kw) == _dynasty_points(**{**kw, "games": None})
+
+
+@pytest.mark.parametrize("position, games", [("QB", (3, 12)), ("RB", (0, 15))])
+def test_games_missed_do_not_count_against_anyone_hurt_now(position, games):
+    kw = dict(position=position, injury="IR", banked=15.0 * games[0])
+    assert _dynasty_points(games=games, **kw) > _dynasty_points(games=None, **kw)
+
+
+def test_redraft_ignores_games_missed():
+    def value(games):
+        return ros_value.roster_value(
+            ["p"], _league(), resolved_format="redraft", season_proj={"p": _proj("p", _RB_STATS)},
+            profiles={"p": _profile("p", "RB")}, actuals={"p": 75.0}, weeks_played=10, games=games)
+    assert value({"p": (5, 5)}) == value(None)

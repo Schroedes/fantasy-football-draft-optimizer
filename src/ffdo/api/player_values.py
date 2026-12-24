@@ -30,6 +30,7 @@ def rest_of_season_values(
     season_stats: Mapping[int, Mapping[str, SeasonStatLine]] | None = None,
     weekly: Sequence[Mapping[str, WeeklyProjection] | None] | None = None,
     adp: Mapping[str, float] | None = None,
+    games: Mapping[str, tuple[int, int]] | None = None,
 ) -> dict[str, ValuedPlayer]:
     """Value over replacement in league `lg`, after `through_week` scored
     weeks, for every player in `season_proj` who has a profile. Replacement
@@ -37,7 +38,9 @@ def rest_of_season_values(
     its free agents: a player is worth the same on every screen.
 
     In dynasty the age curve always applies, and injury history too when the
-    caller has past seasons' stats in `season_stats`, keyed by season.
+    caller has past seasons' stats in `season_stats`, keyed by season. `games`
+    is each player's (played, missed) this season, so that missing some doesn't
+    look like playing badly.
     The other formats use `weekly` (projections for each week up to the coming
     one) and `adp` instead; see `ros_value.roster_value`."""
     age_curve, history = None, None
@@ -57,4 +60,5 @@ def rest_of_season_values(
         history=history,
         age_curve=age_curve,
         weekly=weekly,
-        adp=adp)
+        adp=adp,
+        games=games)

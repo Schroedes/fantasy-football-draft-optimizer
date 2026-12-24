@@ -724,3 +724,26 @@ def test_a_finished_week_is_fetched_once_both_sources_have_answered(monkeypatch,
     clock[0] += 3600
     assert client.get(f"{base}/season").status_code == 200
     assert _projected_weeks(calls) == [1, *range(3, 11)]
+
+
+def test_dynasty_values_know_how_many_games_a_player_missed(monkeypatch, tmp_path):
+    # Nine scored weeks. p_rb was ruled out, so only his team has a line.
+    weekly = {"BBB": {"gp": 1.0}, "CCC": {"gp": 1.0}, "p_wr": {"gp": 1.0, "rec_yd": 50.0}}
+    base, _calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", weekly=weekly)
+    captured = []
+    real_roster_value = ros_value.roster_value
+
+    def _spy(*args, **kwargs):
+        captured.append(kwargs["games"])
+        return real_roster_value(*args, **kwargs)
+
+    monkeypatch.setattr(ros_value, "roster_value", _spy)
+    assert TestClient(create_app()).get(f"{base}/trade-builder").status_code == 200
+    [games] = captured
+    assert (games["p_rb"], games["p_wr"]) == ((0, 9), (9, 0))
+    assert "p_qb" not in games     # nothing known about his team
+
+
+def test_dynasty_values_survive_not_knowing_games_missed(monkeypatch, tmp_path):
+    base, _calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", failing="/stats/nfl/regular/2026/")
+    assert TestClient(create_app()).get(f"{base}/trade-builder").status_code == 200
