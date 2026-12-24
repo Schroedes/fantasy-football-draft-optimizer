@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -95,3 +96,28 @@ def test_bad_usage(argv, capsys):
     assert main(argv) == 2
 
     assert "usage" in capsys.readouterr().err
+
+
+def test_run_saves_a_lineup_page(feeds, monkeypatch):
+    fake = FastAPI()
+    page = {"diff": [], "swaps_suggested": 0}
+
+    @fake.get("/api/leagues/{league_key}/lineup")
+    def lineup(league_key: str):
+        return page
+
+    monkeypatch.setattr(app_mod, "app", fake)
+    league = _league(f"sleeper:L1:{feeds}")
+    _track(league)
+
+    assert main(["run"]) == 0
+
+    [saved] = RecordingStore(RECORDINGS_PATH).load("lineup")
+    assert (saved.source, saved.league_key, saved.payload) == ("app", league.league_key, page)
+
+
+def test_export_writes_the_zip():
+    assert main(["export", "out/season.zip"]) == 0
+
+    with zipfile.ZipFile("out/season.zip") as archive:
+        assert "recordings.sqlite" in archive.namelist()
