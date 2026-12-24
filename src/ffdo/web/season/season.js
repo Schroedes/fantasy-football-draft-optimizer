@@ -1094,7 +1094,9 @@ function tbScoreboardHTML() {
   } else if (_tradeBuilderEval) {
     yourValue = _tradeBuilderEval.side_a_value.toFixed(1);
     partnerValue = _tradeBuilderEval.side_b_value.toFixed(1);
-    const diff = _tradeBuilderEval.differential;
+    // The API's differential is side A minus side B, and side A is what you
+    // give away. Shown as what you gain.
+    const diff = -_tradeBuilderEval.differential || 0;
     diffText = `${diff > 0 ? "+" : ""}${diff.toFixed(1)}`;
     const mag = Math.abs(diff);
     if (mag < 5) {
@@ -1111,7 +1113,7 @@ function tbScoreboardHTML() {
   return `
     <div class="tb-scoreboard">
       <div class="tb-sb-value">
-        <p class="tb-sb-label">Your value</p>
+        <p class="tb-sb-label">You give</p>
         <p class="tb-sb-number ${updating}">${yourValue}</p>
       </div>
       <div class="tb-sb-center">
@@ -1119,7 +1121,7 @@ function tbScoreboardHTML() {
         <p class="tb-sb-verdict">${escapeHtml(verdict)}</p>
       </div>
       <div class="tb-sb-value">
-        <p class="tb-sb-label">Partner value</p>
+        <p class="tb-sb-label">You get</p>
         <p class="tb-sb-number ${updating}">${partnerValue}</p>
       </div>
     </div>`;
