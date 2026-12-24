@@ -11,6 +11,10 @@ every test pointed at a throwaway store backed by pytest's `tmp_path`,
 regardless of whether it also does its own
 `monkeypatch.setattr(app_mod, "_STORE", ...)`.
 
+The history ledgers are module-level objects on that same file, and endpoints
+record to them as a side effect of a GET, so they are redirected here too.
+tests/api/test_database_isolation.py fails if a new one is added and missed.
+
 Note the deliberate absence of `legacy_session_path=` here: the migration is a
 production-startup concern, tested directly in tests/api/test_store.py, and
 wiring it into every API test would make each one's behavior depend on a
@@ -24,12 +28,21 @@ import httpx
 import pytest
 
 from ffdo.api import app as app_mod
+from ffdo.api.draft_pick_ledger import DraftPickLedger
+from ffdo.api.lineup_ledger import LineupLedger
 from ffdo.api.store import LeagueStore
+from ffdo.api.trade_ledger import TradeLedger
+from ffdo.api.waiver_ledger import WaiverLedger
 
 
 @pytest.fixture(autouse=True)
 def _isolated_store(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_mod, "_STORE", LeagueStore(tmp_path / "ffdo.db"))
+    db = tmp_path / "ffdo.db"
+    monkeypatch.setattr(app_mod, "_STORE", LeagueStore(db))
+    monkeypatch.setattr(app_mod, "_LINEUP_LEDGER", LineupLedger(db))
+    monkeypatch.setattr(app_mod, "_TRADE_LEDGER", TradeLedger(db))
+    monkeypatch.setattr(app_mod, "_WAIVER_LEDGER", WaiverLedger(db))
+    monkeypatch.setattr(app_mod, "_DRAFT_PICK_LEDGER", DraftPickLedger(db))
 
 
 @pytest.fixture(autouse=True)
