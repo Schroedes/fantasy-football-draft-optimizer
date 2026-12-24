@@ -33,11 +33,13 @@ In a one-off comparison during design, gradient-boosted trees (0.63) and nearest
 | Ageing table (0.1.17) | 0.55 | 0.59 | 0.64 | 0.66 |
 | Before 0.1.17 | 0.52 | 0.56 | 0.61 | 0.63 |
 
-The model beat both in all seven seasons at every point, for the next season as well. Version 0.1.17 counts this season for at least half, because its table predicted worse late in a season without that. The model does as well either way, so the rule stays for both.
+The model beat both in all seven seasons at every point, for the next season as well. Counting this season for at least half made no difference to the model, so it counts only for what is left of it.
 
 **The market is still a little better before a season.** Among its own top 200 (2021 to 2024), Sleeper's dynasty ADP agreed 0.58 with later seasons, the model 0.56 and the ageing table 0.53. Averaging model and market gave 0.59. Four seasons are too few to be sure of gaps that small.
 
-**Against the market today** (RosterAudit's top 200, not used in fitting): 0.89 in GDK and 0.91 in Room Temp IQ, against 0.83 and 0.87 for the ageing table.
+**Against the market today** (RosterAudit's top 200, not used in fitting): 0.88 in GDK and 0.91 in Room Temp IQ, against 0.82 and 0.85 for the ageing table.
+
+**Trade targets.** On 2026-12-24, the ten best suggestions for every team (without draft picks) brought in players 0.7 years younger than those given up in GDK and 2.2 in Room Temp IQ, against 0.1 and 0.5 with the ageing table.
 
 ## Who takes over
 
