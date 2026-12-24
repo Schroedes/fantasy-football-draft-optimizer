@@ -69,7 +69,7 @@ Replayed on real absences (weeks 2 to 17, 2019 to 2026), this was right on avera
 - Nobody is raised above what the absent player was projected for the week before.
 - For quarterbacks, the rise of every teammate counts, also one who had no projection the week before.
 
-On 33,598 past team-weeks, the cap for all positions gained 8,950 points with a slow feed (8,780 before) and lost 140 with one that had caught up (1,180 before). The two rules together were not replayed.
+On 33,598 past team-weeks, the two rules together gained 8,960 points over the plain feed when it was slow (8,780 before) and lost 140 when it had caught up (1,180 before). They still raise someone for 14.6% of the absences the feed has caught up with.
 
 Known gap: a quarterback picked up to fill an empty spot really added 3.1 ± 1.4 points, where 9.9 was expected. The reason isn't known yet, so the gain shown for him is too high.
 
