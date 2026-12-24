@@ -25,6 +25,18 @@ In a one-off comparison during design, gradient-boosted trees (0.63) and nearest
 
 **Before a season**, with ESPN's projections as this season's level, start years 2018 to 2024: agreement with later seasons was 0.58, against 0.55 for the ageing table and 0.53 for the values before 0.1.17. Choosing between players at the same dynasty ADP (2021 to 2024), it gained 10.5 points a season later on, against 11.7 for the table and 8.0 before. That second gap is small and rests on four seasons.
 
+**During a season**, through the app's own code, with this season's pace blended into the projection, 2018 to 2024. Rank agreement with all later seasons:
+
+| | Preseason | Week 5 | Week 10 | Week 15 |
+|---|---|---|---|---|
+| Model | 0.61 | 0.66 | 0.68 | 0.69 |
+| Ageing table (0.1.17) | 0.55 | 0.59 | 0.63 | 0.65 |
+| Before 0.1.17 | 0.52 | 0.56 | 0.61 | 0.63 |
+
+The model beat the table in all seven seasons at every point.
+
+**The market is still a little better before a season.** Among its own top 200 (2021 to 2024), Sleeper's dynasty ADP agreed 0.58 with later seasons, the model 0.56 and the ageing table 0.50. Averaging model and market gave 0.59. Four seasons are too few to be sure of gaps that small.
+
 **Against the market today** (RosterAudit's top 200, not used in fitting): 0.88 in GDK and 0.91 in Room Temp IQ, against 0.82 and 0.85 for the ageing table.
 
 ## Who takes over
@@ -61,4 +73,4 @@ Run `scripts/build_nfl_history.py <last finished season>` after the NFL draft, s
 
 - Forecasts are averages. No player is likely to match his exactly.
 - It doesn't know contracts, coaches, depth charts or how bad an injury is.
-- Values in the middle of a season use the same formula, and that wasn't tested.
+- It is too kind to quarterbacks of 33 or older. In week 15 of 2018 to 2024 it expected 33 points above replacement a season from them, and they gave 19 (51 cases). It is a little low on running backs and receivers under 24.
