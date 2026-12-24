@@ -9,6 +9,7 @@ from ffdo.engine import auction
 from ffdo.engine import grading
 from ffdo.engine import planner
 from ffdo.engine import roster as roster_engine
+from ffdo.engine.snake_mix import SnakeMix
 
 
 def build_live_nomination(state: DraftState) -> dict | None:
@@ -305,3 +306,18 @@ def build_snake_board(
         "rosters": _build_rosters_payload(league, state, valued, teams, roster_id),
         "history": _build_snake_history(state, valued, teams or {}),
     }
+
+
+def add_room_mix(board: dict, mix: SnakeMix, adp: Mapping[str, float]) -> None:
+    """Adds the "Room ADP mix" numbers to each player of a snake board."""
+    for row in board["players"]:
+        pid = row["player_id"]
+        value, score = mix.values[pid], mix.scores.get(pid)
+        row |= {
+            "adp": adp.get(pid),
+            "our_value": round(value.ours, 1),
+            "room_value": round(value.room, 1),
+            "mix_value": round(value.mix, 1),
+            # None for a drafted player, or one your roster has no room for.
+            "score": None if score is None else round(score, 1),
+        }

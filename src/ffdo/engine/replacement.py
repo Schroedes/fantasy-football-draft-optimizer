@@ -10,6 +10,7 @@ changes is `roster_positions`.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Final
 
 FLEX_ELIGIBILITY: dict[str, frozenset[str]] = {
     "FLEX": frozenset({"RB", "WR", "TE"}),
@@ -17,6 +18,10 @@ FLEX_ELIGIBILITY: dict[str, frozenset[str]] = {
     "REC_FLEX": frozenset({"WR", "TE"}),
     "SUPER_FLEX": frozenset({"QB", "RB", "WR", "TE"}),
 }
+
+# How real benches are split (scripts/research/snake.py). The other positions
+# are hardly ever stashed.
+BENCH_SHARE: Final[Mapping[str, float]] = {"QB": 0.13, "RB": 0.38, "WR": 0.38, "TE": 0.11}
 
 
 def rank_by_position(
@@ -93,7 +98,11 @@ def replacement_levels(
     points: Mapping[str, float],
     positions: Mapping[str, str],
     league,
+    *,
+    bench_depth: float = 0.0,
 ) -> dict[str, float]:
+    """`bench_depth` moves the level that far into the league's benches, from 0
+    (the best player who doesn't start) to 1 (the best who isn't rostered)."""
     slots = league.starting_slots
     ranked = rank_by_position(points, positions)
     _, cursor = greedy_fill_slots(ranked, positions, slots, league.num_teams)
@@ -101,10 +110,12 @@ def replacement_levels(
     rostered_positions = {p for s in slots
                           for p in (FLEX_ELIGIBILITY.get(s) or {s})}
 
+    benched = (bench_depth * league.num_teams * league.roster_positions.count("BN")
+               if bench_depth else 0)
     levels: dict[str, float] = {}
     for pos in rostered_positions:
         pool = ranked.get(pos, [])
-        idx = cursor.get(pos, 0)
+        idx = cursor.get(pos, 0) + round(benched * BENCH_SHARE.get(pos, 0.0))
         levels[pos] = pool[idx][0] if idx < len(pool) else (
             pool[-1][0] if pool else 0.0)
     return levels

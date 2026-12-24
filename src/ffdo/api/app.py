@@ -1210,7 +1210,9 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/api/leagues/{league_key}/board")
-    def get_board(league_key: str) -> dict:
+    def get_board(league_key: str, room_mix: bool = False) -> dict:
+        """`room_mix` asks a snake board for the experimental ranking in
+        ffdo.engine.snake_mix. Auctions ignore it."""
         session = _load_league(league_key)
         provider = session.provider
 
@@ -1373,10 +1375,22 @@ def create_app() -> FastAPI:
             picks_until = lg.num_teams  # conservative: one full round
             survival = market.simulate_survival(adp_means, available, picks_until)
             _DRAFT_SURVIVAL_CACHE.setdefault(state.draft_id, {}).update(survival)
-            cow = market.cost_of_waiting(valued, survival, available)
-            plan = snake_plan_mod.simulate_snake_plan(valued, adp_means, state, lg, roster_id)
-            board = board_mod.build_snake_board(
-                lg, state, valued, survival, cow, plan, roster_id=roster_id, teams=teams)
+            mix = None
+            if room_mix:
+                from ffdo.engine import snake_mix
+                mix = snake_mix.build(valued, adp_means, state, lg, roster_id)
+            if mix is None:
+                cow = market.cost_of_waiting(valued, survival, available)
+                plan = snake_plan_mod.simulate_snake_plan(valued, adp_means, state, lg, roster_id)
+                board = board_mod.build_snake_board(
+                    lg, state, valued, survival, cow, plan, roster_id=roster_id, teams=teams)
+            else:
+                board = board_mod.build_snake_board(
+                    lg, state, valued, mix.survival, mix.cost_of_waiting, mix.plan,
+                    roster_id=roster_id, teams=teams)
+                board_mod.add_room_mix(board, mix, adp_means)
+            if room_mix:
+                board["room_mix"] = mix is not None
 
         if not is_mock:
             from ffdo.engine import grading as grading_mod
