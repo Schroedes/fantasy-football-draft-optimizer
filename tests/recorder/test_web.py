@@ -829,10 +829,9 @@ def test_installing_twice_keeps_the_first_recorder(leagues, pages):
     assert len(served.app.user_middleware) == 1
 
 
-def test_real_app_accepts_the_hook():
-    app = app_mod.create_app()
-    install(app, lambda: app_mod._STORE)
-    client = TestClient(app)
+def test_real_app_accepts_the_hook(real_app):
+    install(real_app, lambda: app_mod._STORE)
+    client = TestClient(real_app)
 
     for path in ("/healthz", "/recordings", "/"):
         assert client.get(path).status_code == 200
