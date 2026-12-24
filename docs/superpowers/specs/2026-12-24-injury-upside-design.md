@@ -1,0 +1,52 @@
+# Injury upside in waiver targets: design
+
+Written 2026-12-24. Noah asked for it: Zach Charbonnet was questionable with a concussion, so Noah picked up Emanuel Wilson, who starts if Charbonnet sits. The waiver list couldn't see that. The choices below are the builder's and are open to change in review.
+
+## Why
+
+The Waivers tab ranks pickups by value over the rest of the season. A backup behind a questionable starter scores low there, so he wasn't suggested. Worse, once Noah had Wilson, the tab offered him as the player to drop.
+
+## Goals
+
+1. List free agents who pay off this week if a questionable player sits, with how likely that is and what they add to your best lineup.
+2. The same for players already on your bench, marked to keep, and never offer those as the drop.
+3. Redraft and keeper leagues, Sleeper and ESPN.
+
+## Non-goals
+
+- Dynasty. A roster spot there isn't spent on one week.
+- Weeks after this one. If the starter stays out, the backup's own projections rise and the season list picks him up.
+- A FAAB bid. The bid curve was fitted to season value, not to one week.
+
+## How it works
+
+**How likely he sits**, by final injury report and position, seasons 2022 to 2025: questionable backs 29% of 207, receivers 23%, tight ends 22%, quarterbacks 55% (dressing without playing counts as missing). All 104 doubtful players sat.
+
+**What the backup gains.** When a back projected for 8 or more misses a game, the next back's projection rises by a third of his, and the one after by almost as much. A quarterback's backup gets 78%. Receivers' points spread thinly. "Next" goes by this week's projections, because Sleeper moves hurt players down its depth charts.
+
+**What it adds to your lineup.** Your best lineup this week with the pickup, minus the best one without him, over every combination of your questionable players and his teammates sitting or playing. A pickup is listed if he adds a point or more when the player he depends on sits. The order is by average gain. The questionable starter doesn't have to be yours.
+
+**Who to drop**: the lowest season value among players your lineup won't need whoever sits, and nobody who is only out for this week.
+
+**The season list** no longer drops a player marked to keep. It drops one of this week's starters only for someone at his position.
+
+Games already started count as settled, and injuries are at most five minutes old. If the schedule or projections can't be fetched, the section is left out.
+
+## Approaches considered
+
+| Option | Trade-off |
+|---|---|
+| **Own section, in points for this week's lineup (picked)** | Says plainly what you are betting on. A second list on the tab |
+| Add the upside to season value | One list, but mixes one week's points with a season's, and hides the reason |
+| Flag every backup of a questionable starter | Simple, but lists many who would never start for you |
+
+## Known limits
+
+- The chance ignores the kind of injury and practice reports. Hamstrings (44% of 81) and concussions (39% of 33) sat more often than average, but the app doesn't read either yet.
+- Players are treated as sitting independently of each other.
+- A backup nobody projects, most often a quarterback, isn't found.
+- The 5-point minimum on the season list is unchanged.
+
+## Files
+
+`engine/injury_upside.py`, `scripts/fit_injury_upside.py` (new), `engine/waiver_value.py`, `engine/weekly_lineup.py`, the waiver and home parts of `api/app.py`, `web/season/`.

@@ -458,8 +458,9 @@ function renderWaivers() {
   const header = _waiversData.remaining_budget != null
     ? `<div class="lineup-header">Remaining budget: $${_waiversData.remaining_budget}</div>`
     : "";
+  const thisWeek = renderWeekUpside(_waiversData.this_week, _waiversData.hold);
   if (_waiversData.recommendations.length === 0) {
-    return header + `<div class="lineup-empty">No recommended adds right now</div>`;
+    return header + thisWeek + `<div class="lineup-empty">${thisWeek ? "No adds worth it for the rest of the season" : "No recommended adds right now"}</div>`;
   }
   const rows = _waiversData.recommendations.map(r => {
     const addLabel = `${escapeHtml(r.free_agent_name)} (${escapeHtml(r.free_agent_position)})`;
@@ -472,7 +473,28 @@ function renderWaivers() {
       ${bid}
     </div>`;
   }).join("");
-  return header + `<div class="lineup-list">${rows}</div>`;
+  const title = thisWeek ? `<h3 class="waiver-heading">Rest of season</h3>` : "";
+  return header + thisWeek + title + `<div class="lineup-list">${rows}</div>`;
+}
+
+// Players who only matter if somebody questionable sits. In points for this
+// week's lineup, unlike the list below them, which is value over the season.
+function renderWeekUpside(adds, holds) {
+  const label = p => `${escapeHtml(p.name)} (${escapeHtml(p.position)})`;
+  const row = (r, action) => `<div class="lineup-row waiver-row">
+      <div>${action}</div>
+      <div>If ${escapeHtml(r.if_sits.name)} (${escapeHtml(r.if_sits.status)}) sits, about a
+        ${Math.round(r.chance * 100)}% chance: ${r.points} projected points,
+        <span class="lineup-delta">+${r.gain_if_sits}</span> for your lineup</div>
+    </div>`;
+  const rows = [
+    ...(adds || []).map(r => row(r, `Add ${label(r.player)} &mdash; ${
+      r.drop ? `drop ${label(r.drop)}` : "open bench slot, no drop needed"}`)),
+    ...(holds || []).map(r => row(r, `Keep ${label(r.player)} &mdash; already on your bench`)),
+  ];
+  if (rows.length === 0) return "";
+  return `<h3 class="waiver-heading">This week, in case someone sits</h3>
+    <div class="lineup-list">${rows.join("")}</div>`;
 }
 
 async function loadScorecard() {

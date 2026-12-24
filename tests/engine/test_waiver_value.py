@@ -264,3 +264,30 @@ def test_sorted_by_vor_gain_descending_and_capped_at_top_n():
     assert len(result) == 2
     assert result[0].free_agent_id == "fa2"  # highest VOR (30.0) first
     assert result[1].free_agent_id == "fa1"
+
+
+def test_never_drops_a_player_worth_keeping_for_this_week():
+    profiles = {"fa1": _profile("fa1", "WR"), "backup": _profile("backup", "RB"),
+                "bench1": _profile("bench1", "RB")}
+    valued = {"fa1": _valued("fa1", "WR", 40.0), "backup": _valued("backup", "RB", -9.0),
+              "bench1": _valued("bench1", "RB", 5.0)}
+    league = _league(("QB", "RB", "WR", "BN"))
+
+    def _drops(roster):
+        return [r.drop_player_id for r in waiver_value.recommend_adds(
+            ["fa1"], roster, valued, profiles, league, None, None, keep=frozenset({"backup"}))]
+
+    assert _drops(["backup", "bench1"]) == ["bench1"]
+    assert _drops(["backup"]) == []
+
+
+def test_a_starter_only_makes_room_for_someone_at_his_position():
+    profiles = {"wr": _profile("wr", "WR"), "rb": _profile("rb", "RB"),
+                "starter": _profile("starter", "RB"), "bench1": _profile("bench1", "TE")}
+    valued = {"wr": _valued("wr", "WR", 40.0), "rb": _valued("rb", "RB", 30.0),
+              "starter": _valued("starter", "RB", -9.0), "bench1": _valued("bench1", "TE", 5.0)}
+    result = waiver_value.recommend_adds(
+        ["wr", "rb"], ["starter", "bench1"], valued, profiles,
+        _league(("QB", "RB", "WR", "TE", "BN")), None, None, starting=frozenset({"starter"}))
+    assert {r.free_agent_id: r.drop_player_id for r in result} == {
+        "wr": "bench1", "rb": "starter"}

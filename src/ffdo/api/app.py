@@ -358,6 +358,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest.sleeper import traded_picks as traded_picks_mod
     from ffdo.ingest.sleeper import transactions as transactions_mod
     from ffdo.ingest.sleeper import waivers as waivers_mod
+    from ffdo.engine import injury_upside as injury_upside_mod
     from ffdo.engine import waiver_value as waiver_value_mod
     from ffdo.ingest.sleeper import weekly_projections as weekly_projections_mod
     from ffdo.ingest.sleeper import schedule as schedule_mod
@@ -551,9 +552,9 @@ def create_app() -> FastAPI:
         ]
 
     def _projections_through(
-        season: int, week: int, *, espn_id_index: dict, profiles: dict,
+        season: int, week: int, *, espn_id_index: dict, profiles: dict, first: int = 1,
     ) -> list[dict[str, models_mod.WeeklyProjection] | None]:
-        """The projections for weeks 1 to `week`, `None` for a week neither
+        """The projections for weeks `first` to `week`, `None` for a week neither
         source has. A finished week's no longer change, so once both sources
         have answered for one it is never fetched again."""
         sleeper = client_mod.SleeperClient()
@@ -573,7 +574,7 @@ def create_app() -> FastAPI:
 
         try:
             with ThreadPoolExecutor(max_workers=6) as pool:
-                return list(pool.map(_one, range(1, week + 1)))
+                return list(pool.map(_one, range(first, week + 1)))
         finally:
             sleeper.close()
 
@@ -2777,11 +2778,16 @@ def create_app() -> FastAPI:
                             sleeper, lg.provider_league_id, season=lg.season, through_week=nfl.week))
                     budgets = waivers_mod.remaining_budget(claims, waiver_budget=waiver_budget)
                     your_remaining = budgets.get(lg.roster_id, waiver_budget)
+                upside = _week_upside(
+                    lg, you, current_starters, free_agent_ids=free_agent_ids,
+                    valued=valued, profiles=profiles)
                 waiver_recs = waiver_value_mod.recommend_adds(
                     free_agent_ids, waiver_value_mod.droppable_player_ids(you),
                     valued, profiles, lg,
-                    FAAB_BID_CURVE if is_faab else None, your_remaining)
-                waiver_recs_count = len(waiver_recs)
+                    FAAB_BID_CURVE if is_faab else None, your_remaining,
+            keep=upside.hold_ids, starting=upside.lineup)
+                waiver_recs_count = len(
+                    {r.free_agent_id for r in waiver_recs} | {u.player_id for u in upside.adds})
             except (httpx.HTTPError, RuntimeError):
                 logging.getLogger("ffdo.api").warning(
                     "home-summary: waiver fetch failed for %s, waiver flag omitted",
@@ -3034,6 +3040,69 @@ def create_app() -> FastAPI:
             })
         return {"trades": out}
 
+    def _injuries_now(sleeper: client_mod.SleeperClient, profiles: dict) -> dict:
+        """`_with_current_injuries`, or `profiles` if the week isn't known."""
+        try:
+            nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
+            return _with_current_injuries(sleeper, nfl, profiles)
+        except _FEED_ERRORS as exc:
+            logging.getLogger("ffdo.api").warning("injury status: no NFL week (%s)", exc)
+            return profiles
+
+    def _week_upside(
+        lg: TrackedLeague, you, starters, *, free_agent_ids, valued: dict, profiles: dict,
+    ) -> injury_upside_mod.WeekUpside:
+        """Who pays off this week if a questionable player sits.
+        `profiles` must carry current injuries. Redraft and keeper only: in
+        dynasty a roster spot isn't spent on one week. An extra on the page,
+        so if a feed fails there are none."""
+        if lg.resolved_format == "dynasty":
+            return injury_upside_mod.WeekUpside()
+        sleeper = client_mod.SleeperClient()
+        try:
+            nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
+            if nfl.season_type != "regular" or nfl.complete:
+                return injury_upside_mod.WeekUpside()
+            _profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
+            [weekly_proj] = _projections_through(
+                nfl.season, nfl.week, first=nfl.week,
+                espn_id_index=espn_id_index, profiles=profiles)
+            # Without the schedule nobody knows whose game has started, and a
+            # pickup who has already played is worse than no advice.
+            games = _schedule_cache_for(nfl.season, nfl.week).get(
+                lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
+        except _FEED_ERRORS as exc:
+            logging.getLogger("ffdo.api").warning(
+                "waivers: this week's upside omitted for %s (%s)", lg.league_key, exc)
+            return injury_upside_mod.WeekUpside()
+        finally:
+            sleeper.close()
+        if not games or weekly_proj is None:
+            return injury_upside_mod.WeekUpside()
+
+        all_teams = frozenset(p.team for p in profiles.values() if p.team)
+        weekly = weekly_lineup_mod.weekly_value(
+            weekly_proj, lg, weekly_points=weekly_proj, profiles=profiles,
+            bye_teams=schedule_mod.bye_teams(games, all_teams))
+        return injury_upside_mod.week_upside(
+            free_agent_ids, waiver_value_mod.droppable_player_ids(you),
+            {pid: vp.projected_points for pid, vp in weekly.items()},
+            valued, profiles, starters, schedule_mod.locked_teams(games), lg)
+
+    def _week_upside_json(upside, profiles: dict) -> list[dict]:
+        def _name(pid: str | None) -> dict | None:
+            return None if pid is None else {
+                "player_id": pid, "name": profiles[pid].full_name,
+                "position": profiles[pid].position, "team": profiles[pid].team}
+
+        return [{
+            "player": _name(u.player_id), "drop": _name(u.drop_player_id),
+            "if_sits": {**_name(u.if_sits_id), "status": profiles[u.if_sits_id].injury_status},
+            "chance": round(u.chance, 2), "points": round(u.points, 1),
+            "gain_if_sits": round(u.gain_if_sits, 1),
+            "expected_gain": round(u.expected_gain, 1),
+        } for u in upside]
+
     def _waivers_espn(lg: TrackedLeague) -> dict:
         """ESPN's waiver recommendations, add/drop always, a FAAB bid
         suggestion added on top only when
@@ -3058,6 +3127,7 @@ def create_app() -> FastAPI:
             proj_anchor = _season_proj_anchor_for(lg.season).get(
                 lambda: _load_projection_anchor(sleeper, lg.season))
             season_stats = _past_season_stats(sleeper, lg)
+            current = _injuries_now(sleeper, profiles)
         except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502, detail="Couldn't reach Sleeper, try again") from exc
@@ -3099,7 +3169,8 @@ def create_app() -> FastAPI:
 
         you = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you is None:
-            return {"remaining_budget": waiver_budget, "recommendations": []}
+            return {"remaining_budget": waiver_budget, "recommendations": [],
+                    "this_week": [], "hold": []}
 
         # Only players in the ESPN player pool (crosswalked) can be
         # recommended, not the full Sleeper universe the Sleeper branch
@@ -3108,13 +3179,19 @@ def create_app() -> FastAPI:
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
 
+        starters = espn_rosters_mod.slot_aligned_starters(
+            mroster_raw, cw, lg.roster_id, lg.starting_slots)
         valued = _rest_of_season_values(
             lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
             league_points=actuals, season_stats=season_stats)
 
+        upside = _week_upside(
+            lg, you, starters, free_agent_ids=free_agent_ids, valued=valued, profiles=current)
+
         recommendations = waiver_value_mod.recommend_adds(
-            free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
-            FAAB_BID_CURVE if is_faab else None, your_remaining)
+            free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, current, lg,
+            FAAB_BID_CURVE if is_faab else None, your_remaining,
+            keep=upside.hold_ids, starting=upside.lineup)
 
         recommended_by_player = {r.free_agent_id: r for r in recommendations}
         for claim in your_claims:
@@ -3145,6 +3222,8 @@ def create_app() -> FastAPI:
         return {
             "remaining_budget": round(your_remaining, 1) if your_remaining is not None else None,
             "recommendations": [_waiver_row(r) for r in recommendations],
+            "this_week": _week_upside_json(upside.adds, current),
+            "hold": _week_upside_json(upside.holds, current),
         }
 
     @app.get("/api/leagues/{league_key}/waivers")
@@ -3194,6 +3273,9 @@ def create_app() -> FastAPI:
 
             all_player_ids = set(profiles)
             season_stats = _past_season_stats(sleeper, lg)
+            current = _injuries_now(sleeper, profiles)
+            starters = (rosters_mod.raw_starters(sleeper, lg.provider_league_id, lg.roster_id)
+                        if lg.roster_id is not None else ())
         except HTTPException:
             raise
         except (httpx.HTTPError, RuntimeError) as exc:
@@ -3203,7 +3285,8 @@ def create_app() -> FastAPI:
 
         you = next((r for r in rosters if r.roster_id == lg.roster_id), None)
         if you is None:
-            return {"remaining_budget": waiver_budget, "recommendations": []}
+            return {"remaining_budget": waiver_budget, "recommendations": [],
+                    "this_week": [], "hold": []}
 
         free_agent_ids = waiver_value_mod.free_agents(all_player_ids, rosters)
         your_remaining = budgets.get(lg.roster_id, waiver_budget) if is_faab else None
@@ -3212,9 +3295,13 @@ def create_app() -> FastAPI:
             lg, through_week, proj_anchor=proj_anchor, profiles=profiles,
             league_points=actuals, season_stats=season_stats)
 
+        upside = _week_upside(
+            lg, you, starters, free_agent_ids=free_agent_ids, valued=valued, profiles=current)
+
         recommendations = waiver_value_mod.recommend_adds(
-            free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, profiles, lg,
-            FAAB_BID_CURVE if is_faab else None, your_remaining)
+            free_agent_ids, waiver_value_mod.droppable_player_ids(you), valued, current, lg,
+            FAAB_BID_CURVE if is_faab else None, your_remaining,
+            keep=upside.hold_ids, starting=upside.lineup)
 
         # A claim only matches a recommendation if it happened THIS week
         # (recommend_adds only ever returns the current week's top-N) --
@@ -3251,6 +3338,8 @@ def create_app() -> FastAPI:
         return {
             "remaining_budget": round(your_remaining, 1) if your_remaining is not None else None,
             "recommendations": [_waiver_row(r) for r in recommendations],
+            "this_week": _week_upside_json(upside.adds, current),
+            "hold": _week_upside_json(upside.holds, current),
         }
 
     @app.get("/api/leagues/{league_key}/scorecard")

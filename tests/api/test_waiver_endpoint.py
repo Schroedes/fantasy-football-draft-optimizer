@@ -386,3 +386,58 @@ def test_get_waivers_records_your_own_claims_into_the_ledger(monkeypatch, tmp_pa
     assert res2.status_code == 200
     entry2 = ledger.get("sleeper:L1:2026", "w-mine")
     assert entry2.recorded_at == entry.recorded_at
+
+
+_WEEK_10 = [{"week": 10, "home": "AAA", "away": "BBB", "status": "pre_game"},
+            {"week": 10, "home": "CCC", "away": "DDD", "status": "pre_game"}]
+
+
+@pytest.mark.parametrize("over, schedule, expected", [
+    ({}, _WEEK_10, ["p_backup"]),
+    ({}, [], []),   # nobody knows whose game has started
+    ({"fmt": "dynasty"}, _WEEK_10, []),
+])
+def test_waivers_lists_the_backup_to_a_questionable_starter(
+        monkeypatch, tmp_path, over, schedule, expected):
+    """The injury comes from the weekly feed, not the day-old player list."""
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(**{"fmt": "redraft", **over}))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+
+    players = {**_PLAYERS, "p_backup": {
+        "first_name": "Back", "last_name": "Up", "position": "RB", "team": "BBB",
+        "age": 23, "years_exp": 1, "active": True}}
+    week = [
+        {"player_id": "p_rb", "stats": {"rush_yd": 120.0},
+         "player": {"injury_status": "Questionable"}},
+        {"player_id": "p_backup", "stats": {"rush_yd": 60.0}, "player": {}},
+    ]
+
+    class _FakeClient:
+        def __init__(self, *a, **k): pass
+        def get_json(self, url, *a, **k):
+            if "/projections/nfl/2026/" in url:
+                return week
+            if "/schedule/" in url:
+                return schedule
+            for key, val in {
+                f"{V1}/state/nfl": _STATE, f"{V1}/league/L1/rosters": _ROSTERS,
+                f"{V1}/league/L1/users": _USERS, f"{V1}/players/nfl": players,
+                "/projections/": _PROJ, "/matchups/": _MATCHUPS,
+            }.items():
+                if key in url:
+                    return val
+            return [] if "/transactions/" in url else {}
+        def close(self): pass
+
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeClient)
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/waivers")
+
+    assert res.status_code == 200
+    rows = res.json()["this_week"]
+    assert [r["player"]["player_id"] for r in rows] == expected
+    if expected:
+        assert rows[0]["if_sits"]["player_id"] == "p_rb"
+        assert rows[0]["if_sits"]["status"] == "Questionable"
+        assert rows[0]["drop"] is None   # three players on a six-man roster
+        assert res.json()["hold"] == []
