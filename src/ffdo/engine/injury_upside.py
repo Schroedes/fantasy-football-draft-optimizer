@@ -127,7 +127,10 @@ def after_ruled_out(
     The feed drops a player's projection the moment he is ruled out, but can
     take a while to raise his teammates'. Until they have risen by half of what
     they usually gain, that usual gain is used. It only covers the first week a
-    player misses: after that, he has no projection from the week before."""
+    player misses: after that, he has no projection from the week before.
+
+    Nobody is raised above what the absent player was projected for: a teammate
+    close to that already had part of the job, and would get it twice."""
     raised, because = dict(points), {}
     for out, before in sorted(last_week.items(), key=lambda item: (-item[1], item[0])):
         profile = profiles.get(out)
@@ -135,19 +138,24 @@ def after_ruled_out(
                 or profile.injury_status not in INJURY_OUT_STATUSES
                 or profile.position not in VACATED_SHARE):
             continue
-        mates = sorted(
-            (pid for pid in points if pid in last_week and pid in profiles
-             and profiles[pid].team == profile.team
-             and profiles[pid].position == profile.position),
-            key=lambda pid: (-last_week[pid], pid))
+        same_job = [pid for pid in points if pid in profiles
+                    and profiles[pid].team == profile.team
+                    and profiles[pid].position == profile.position]
+        mates = sorted((pid for pid in same_job if pid in last_week),
+                       key=lambda pid: (-last_week[pid], pid))
         usual = [(mate, share * before)
                  for mate, share in zip(mates, VACATED_SHARE[profile.position])]
-        risen = sum(max(0.0, points[mate] - last_week[mate]) for mate, _ in usual)
+        # Only one quarterback plays, so whoever has risen has the job, even
+        # one with no projection last week. At the other positions, counting
+        # everyone lost more than it saved in the replay.
+        counted = same_job if profile.position == "QB" else [mate for mate, _ in usual]
+        risen = sum(max(0.0, points[pid] - last_week.get(pid, 0.0)) for pid in counted)
         if risen >= sum(gain for _, gain in usual) / 2:
             continue
         for mate, gain in usual:
-            if last_week[mate] + gain > raised[mate]:
-                raised[mate] = last_week[mate] + gain
+            expected = min(last_week[mate] + gain, before)
+            if expected > raised[mate]:
+                raised[mate] = expected
                 because[mate] = out
     return raised, because
 

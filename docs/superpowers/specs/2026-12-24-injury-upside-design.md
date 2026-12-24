@@ -64,6 +64,15 @@ So:
 
 **When a player is ruled out**, the feed drops his projection at once but can be slow to raise his teammates'. Charbonnet was ruled out on 2026-12-24, and Emanuel Wilson's projection only went from 7.0 to 7.4, so the tab offered him as the drop again. Now, until the teammates have risen by half of what they usually gain, the usual gain is used: last week's projection plus the share above. It applies to the first week a player misses.
 
+Replayed on real absences (weeks 2 to 17, 2019 to 2026), this was right on average while the feed was slow (raised to 7.1, really 6.9, feed 5.4). But it also fired for 17% of absences the feed had already priced in, and made those worse, quarterbacks most of all. Since 0.1.21:
+
+- Nobody is raised above what the absent player was projected for the week before.
+- For quarterbacks, the rise of every teammate counts, also one who had no projection the week before.
+
+On 33,598 past team-weeks, the cap for all positions gained 8,950 points with a slow feed (8,780 before) and lost 140 with one that had caught up (1,180 before). The two rules together were not replayed.
+
+Known gap: a quarterback picked up to fill an empty spot really added 3.1 ± 1.4 points, where 9.9 was expected. The reason isn't known yet, so the gain shown for him is too high.
+
 Since 0.1.20 the Lineup tab, the home screen's lineup and the late-scratch alert (on screen and on the phone) use the same raised projections, in dynasty leagues too, so they all name the same replacement. A player hurt during his game and ruled out for the next one raises nobody. The projected matchup score and the Chopped tab still use the feed as it is.
 
 ## Approaches considered
