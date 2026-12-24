@@ -18,6 +18,8 @@ from ffdo.api.trade_ledger import TradeLedger
 from ffdo.api.waiver_ledger import WaiverLedger
 from ffdo.domain.models import DraftPickAsset, ProviderCredential, TradeTransaction
 from ffdo.recorder.export import build_export
+from ffdo.recorder.page import _KINDS
+from ffdo.recorder.settings import league_settings
 from ffdo.recorder.store import RecordingStore
 
 from .test_runner import _league
@@ -176,6 +178,16 @@ def test_no_member_holds_an_identity(recordings, leagues_db, dest, tmp_path):
             assert secret.encode() not in content
 
 
+def test_leagues_and_recorded_settings_have_the_same_fields(recordings, leagues_db, dest):
+    _seed_leagues(leagues_db)
+
+    build_export(recordings, leagues_db, dest)
+
+    with zipfile.ZipFile(dest) as archive:
+        [league] = json.loads(archive.read("leagues.json"))
+    assert league == json.loads(json.dumps(league_settings(_league(KEY))))
+
+
 def test_with_neither_database_it_writes_empty_files_and_creates_neither(
         recordings, leagues_db, dest, tmp_path):
     build_export(recordings, leagues_db, dest)
@@ -281,6 +293,14 @@ def test_it_refuses_a_database_that_does_not_exist_yet(recordings, leagues_db):
         build_export(recordings, leagues_db, leagues_db)
 
     assert not leagues_db.parent.exists()
+
+
+def test_the_readme_explains_every_kind_the_page_names(recordings, leagues_db, dest):
+    build_export(recordings, leagues_db, dest)
+
+    with zipfile.ZipFile(dest) as archive:
+        readme = archive.read("README.txt").decode()
+    assert [kind for kind in _KINDS if kind not in readme] == []
 
 
 def test_the_readme_names_files_that_were_set_aside(recordings, leagues_db, dest):

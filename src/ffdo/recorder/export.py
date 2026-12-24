@@ -17,7 +17,8 @@ from contextlib import closing
 from pathlib import Path
 
 from ffdo.recorder.scrub import scrub
-from ffdo.recorder.store import RecordingStore
+from ffdo.recorder.settings import LEAGUE_FIELDS
+from ffdo.recorder.store import RecordingStore, set_aside_files
 
 _LEDGERS = {
     "lineup_recommendation": (
@@ -36,10 +37,6 @@ _LEDGERS = {
         "drop_player_id", "recommended_bid", "actual_bid", "predicted_vor_gain", "won",
         "recorded_at"),
 }
-_LEAGUE_COLUMNS = (
-    "league_key", "provider", "season", "format", "format_override", "draft_type", "draft_id",
-    "num_teams", "budget", "rounds", "roster_positions", "scoring_settings", "roster_id",
-    "is_mock")
 _JSON_COLUMNS = frozenset({
     "recommended_json", "actual_json", "roster_a_gets_json", "roster_b_gets_json",
     "picks_to_a_json", "picks_to_b_json", "banked_a_json", "banked_b_json",
@@ -53,7 +50,7 @@ Keep this in the repository's data/research/ folder, which git ignores.
 Files
   recordings.sqlite  what was saved as the season happened
   ledgers/*.jsonl    the app's own records of lineups, trades, draft picks and waivers
-  leagues.json       the settings of each tracked league
+  leagues.json       the settings of each tracked league, as they are now
 
 To read the recordings:
 
@@ -68,15 +65,31 @@ Kinds of recording (with their sources)
   lineup              the app's lineup advice on Fridays and before games (app)
   waivers             the app's waiver advice in the evening (app)
   claims              waiver claims, losing bids included (sleeper)
-  draft_board         the app's draft advice, at each number of picks made (app)
+  draft_board         the app's draft advice, for the players still available: the
+                      first board shown at each number of picks made on a recording
+                      day; the slot is draft ID:recording day:picks made (app)
   draft_picks         the final picks of a draft (sleeper, espn)
   lineup_seen         the lineup advice you were shown; the slot is a UTC time (app)
   waivers_seen        the waiver advice you were shown; the slot is a UTC time (app)
+  league_settings     the same fields as leagues.json, mock drafts included, saved when
+                      they changed; for a draft, use the last one before its final picks (app)
+
+A recording day begins at 16:00 UTC, so that a US evening falls within one day. It
+is named after the date on which it begins.
 
 The problems table can also name nfl_state or kickoffs: the season calendar or
 the game times could not be fetched.
 
-The bids table holds the high bids seen during a Sleeper auction.
+The bids table holds the high bids seen during a Sleeper auction, while its board
+was open. Its slots are draft slots.
+
+Which team is yours
+  - your_roster_id in a draft_board is the roster_id of your own team in
+    draft_picks. It is null when the app did not know it. In a mock draft that is
+    so until you have made a pick, so take it from a later board.
+  - Sleeper mock picks have no roster_id. Look up their draft_slot in the
+    slot_to_roster_id of the same draft_picks recording, which gives a roster_id to
+    compare with your_roster_id. Do the same for the slots in the bids table.
 
 Things to know
   - A source is never filled in late. The problems table says what was not saved:
@@ -86,7 +99,14 @@ Things to know
   - In a saved lineup page the "ledger" block was made up by the recording run, so
     ignore it. lineup_seen and waivers_seen are what you were actually shown.
   - A transaction_id that held a GUID (ESPN's) is replaced by a short hash of it.
-  - Sleeper mock picks have no roster_id, so use draft_slot with slot_to_roster_id.
+  - ESPN's projections and draft picks use ESPN's own player IDs, while everything
+    else uses Sleeper's. Match players by name and position. In ESPN's projections
+    pos is a number (1 QB, 2 RB, 3 WR, 4 TE, 5 K, 16 DEF). ESPN's picks have only
+    the ID; that day's ESPN season_projections have the name that goes with it.
+  - ESPN's waiver claims are not recorded.
+  - No names of members, leagues or teams are in here. But the league keys hold the
+    league IDs, and anyone can look up a Sleeper league by its ID and see its members' names. So
+    be careful about who you share this zip with.
 """
 
 
@@ -124,7 +144,7 @@ def _app_files(leagues_db: Path) -> dict[str, str]:
                 json.dumps(_scrubbed(row)) + "\n" for row in _rows(conn, table, columns))
             for table, columns in _LEDGERS.items()
         }
-        leagues = _rows(conn, "tracked_league", _LEAGUE_COLUMNS)
+        leagues = _rows(conn, "tracked_league", LEAGUE_FIELDS)
     files["leagues.json"] = json.dumps(leagues, indent=2) if leagues else ""
     return files
 
@@ -136,8 +156,7 @@ def _same_file(one: Path, other: Path) -> bool:
 
 def _readme(recordings: Path) -> str:
     """The README, naming any damaged recordings files the store has set aside."""
-    aside = sorted(path.name for path in
-                   recordings.parent.glob(f"{recordings.stem}.corrupt-*.sqlite"))
+    aside = set_aside_files(recordings)
     if not aside:
         return _README
     return (f"{_README}\nA damaged recordings file was set aside on the device and is not in "
