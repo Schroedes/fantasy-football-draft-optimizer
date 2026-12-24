@@ -9,6 +9,7 @@ from ffdo.api import app as app_mod
 from ffdo.api.app import _TTLCache, _active_only, _load_league, _uncached, create_app
 from ffdo.api.store import LeagueStore
 from ffdo.domain.models import DiscoveredLeague, PlayerProfile, ProviderCredential, TrackedLeague
+from ffdo.ingest import connect
 from ffdo.ingest.client import PROJECTIONS, V1
 
 
@@ -800,9 +801,8 @@ def test_refresh_re_resolves_and_upserts(monkeypatch, tmp_path):
     store.put_credential(ProviderCredential("sleeper", "noah", None, None, "t"))
     monkeypatch.setattr(app_mod, "_STORE", store)
     monkeypatch.setattr(
-        "ffdo.ingest.connect.track",
-        lambda sleeper, league_id, username: _tracked(
-            draft_status="drafting", name="New Name"))
+        "ffdo.ingest.connect.refresh",
+        lambda sleeper, lg: _tracked(draft_status="drafting", name="New Name"))
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeSleeperClient)
 
     client = TestClient(create_app())
@@ -821,8 +821,7 @@ def test_refresh_preserves_a_format_override(monkeypatch, tmp_path):
     store.upsert(_tracked(format_override="dynasty"))
     store.put_credential(ProviderCredential("sleeper", "noah", None, None, "t"))
     monkeypatch.setattr(app_mod, "_STORE", store)
-    monkeypatch.setattr("ffdo.ingest.connect.track",
-                        lambda sleeper, league_id, username: _tracked())
+    monkeypatch.setattr("ffdo.ingest.connect.refresh", lambda sleeper, lg: _tracked())
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeSleeperClient)
 
     client = TestClient(create_app())
@@ -830,6 +829,47 @@ def test_refresh_preserves_a_format_override(monkeypatch, tmp_path):
 
     assert res.status_code == 200
     assert res.json()["resolved_format"] == "dynasty"
+
+
+def test_opening_a_league_fills_in_missing_settings_once(monkeypatch, tmp_path):
+    """A league carried over from the old session.json has no settings, which
+    hides the Chopped tab. No Sleeper login is needed to fill them in."""
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(raw_settings={}))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeSleeperClient)
+    calls = []
+
+    def _refresh(sleeper, lg):
+        calls.append(lg.league_key)
+        return _tracked(raw_settings={"type": 3})
+    monkeypatch.setattr("ffdo.ingest.connect.refresh", _refresh)
+
+    client = TestClient(create_app())
+    for _ in range(2):
+        res = client.get("/api/leagues/sleeper:L123:2025")
+        assert res.json()["raw_settings"] == {"type": 3}
+    assert calls == ["sleeper:L123:2025"]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("down"), connect.ConnectError("League not found")])
+def test_a_league_still_opens_when_its_settings_cannot_be_fetched(monkeypatch, tmp_path, error):
+    store = LeagueStore(tmp_path / "ffdo.db")
+    store.upsert(_tracked(raw_settings={}))
+    monkeypatch.setattr(app_mod, "_STORE", store)
+    monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeSleeperClient)
+    calls = []
+
+    def _refresh(sleeper, lg):
+        calls.append(1)
+        raise error
+    monkeypatch.setattr("ffdo.ingest.connect.refresh", _refresh)
+
+    client = TestClient(create_app())
+    for _ in range(2):
+        res = client.get("/api/leagues/sleeper:L123:2025")
+        assert res.status_code == 200 and res.json()["raw_settings"] == {}
+    assert len(calls) == 1   # not retried on every page load
 
 
 def test_refresh_404s_for_an_unknown_key():

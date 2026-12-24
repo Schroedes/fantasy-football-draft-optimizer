@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import httpx
@@ -365,3 +366,33 @@ def test_track_mock_raises_for_an_unsupported_scoring_preset():
 
     with pytest.raises(connect.ConnectError, match="dynasty_2qb"):
         connect.track_mock(_mock_client(handler), "D1", "schroedes")
+
+
+def _refreshed(**saved):
+    client = _client(_happy_handler)   # fails on any URL but the league's own and /user/tester
+    lg = connect.track(client, "L1", "tester")
+    return connect.refresh(client, replace(lg, raw_settings={}, **saved))
+
+
+def test_refresh_fills_in_the_settings():
+    lg = _refreshed()
+    assert lg.raw_settings == LEAGUE_RAW["settings"]
+    assert (lg.user_id, lg.roster_id) == ("U1", 3)
+
+
+def test_refresh_keeps_your_team_when_its_owner_is_not_the_saved_user():
+    lg = _refreshed(user_id="someone else")
+    assert (lg.user_id, lg.roster_id) == ("someone else", 3)
+
+
+def test_refresh_keeps_a_league_you_only_watch():
+    assert _refreshed(user_id="someone else", roster_id=None).roster_id is None
+
+
+def test_refresh_follows_you_to_another_roster():
+    assert _refreshed(user_id="U2").roster_id == 4
+
+
+def test_refresh_fails_when_your_team_is_gone():
+    with pytest.raises(connect.ConnectError):
+        _refreshed(user_id="someone else", roster_id=9)
