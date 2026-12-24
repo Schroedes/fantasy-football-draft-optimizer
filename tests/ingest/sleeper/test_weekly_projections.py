@@ -60,3 +60,29 @@ def test_fetch_ignores_boolean_stat_values():
 
     out = weekly_projections.fetch(_client(handler), 2026, 10)
     assert "some_flag" not in out["p1"].stats
+
+
+def test_fetch_injuries_reads_every_player_the_feed_knows_projected_or_not():
+    def handler(request):
+        return httpx.Response(200, json=[
+            {"player_id": "out", "stats": {}, "player": {"injury_status": "Out"}},
+            {"player_id": "fit", "stats": {"rec": 1.0}, "player": {"injury_status": None}},
+            {"player_id": "unknown", "stats": {"rec": 1.0}},
+        ])
+
+    assert weekly_projections.fetch_injuries(_client(handler), 2026, 10) == {
+        "out": "Out", "fit": None}
+
+
+def test_fetch_injuries_never_asks_for_the_same_url_twice():
+    """Sleeper's CDN keeps an answer for ten minutes, too long before kickoff."""
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json=[])
+
+    client = _client(handler)
+    weekly_projections.fetch_injuries(client, 2026, 10)
+    weekly_projections.fetch_injuries(client, 2026, 10)
+    assert len(set(seen)) == 2

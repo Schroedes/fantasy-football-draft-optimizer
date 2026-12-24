@@ -23,7 +23,7 @@ The app also couldn't see it. It read injuries from Sleeper's player list, which
 
 ## How it works
 
-**Fresh injury status.** Sleeper's weekly projections carry each player's current injury status. The app reads it from there at most five minutes old, and it overrides the day-old player list for the lineup. If that fetch fails, the last known status is used.
+**Fresh injury status.** Sleeper's weekly projections carry each player's current injury status. The app reads it from there at most five minutes old, skipping the ten-minute copy Sleeper's servers hand out, and it overrides the day-old player list for the lineup. If that fetch fails, the last known status is used.
 
 **Ruled out** means Out, IR, PUP, suspended, or "NA", Sleeper's mark for a player away from the team. On 2026-12-24 none of the players marked Out or NA had a projection.
 
@@ -53,4 +53,4 @@ This also fixes the Lineup tab's suggestions. They used to pick the best lineup 
 
 ## Files
 
-`engine/weekly_lineup.py`, `ingest/sleeper/weekly_projections.py`, `domain/models.py`, the lineup and home parts of `api/app.py`, the lineup part of `web/season/`, and `web/home/`.
+`engine/weekly_lineup.py`, `ingest/sleeper/weekly_projections.py`, `domain/models.py`, the lineup and home parts of `api/app.py`, the lineup part of `web/season/`, `web/home/`, and `web/scratches/` (new).

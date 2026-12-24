@@ -8,19 +8,43 @@ ContaminatedProjectionError-style guard here."""
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from ffdo.domain.models import WeeklyProjection
 from ffdo.ingest.client import PROJECTIONS, SleeperClient
 
 
-def fetch(sleeper: SleeperClient, season: int, week: int) -> dict[str, WeeklyProjection]:
-    raw: list[dict[str, Any]] = sleeper.get_json(
-        f"{PROJECTIONS}/{season}/{week}"
-        "?season_type=regular&position[]=QB&position[]=RB"
-        "&position[]=WR&position[]=TE&position[]=DEF"
-        "&position[]=K")
+def _url(season: int, week: int) -> str:
+    return (f"{PROJECTIONS}/{season}/{week}"
+            "?season_type=regular&position[]=QB&position[]=RB"
+            "&position[]=WR&position[]=TE&position[]=DEF"
+            "&position[]=K")
+
+
+def _rows(sleeper: SleeperClient, url: str) -> list[dict[str, Any]]:
+    raw = sleeper.get_json(url)
     if not isinstance(raw, list):
         raise RuntimeError("Sleeper's weekly projections are not a list")
+    return raw
+
+
+def fetch_injuries(sleeper: SleeperClient, season: int, week: int) -> dict[str, str | None]:
+    """Each player's injury status right now, `None` if he has none.
+
+    The feed attaches the player to his projection, and lists players it has no
+    projection for too. The full player list says the same but may only be
+    fetched once a day. The extra parameter gets past Sleeper's CDN, which
+    otherwise answers with a copy up to ten minutes old.
+    """
+    return {
+        str(row["player_id"]): row["player"].get("injury_status") or None
+        for row in _rows(sleeper, f"{_url(season, week)}&_={uuid4().hex}")
+        if row.get("player_id") and isinstance(row.get("player"), dict)
+    }
+
+
+def fetch(sleeper: SleeperClient, season: int, week: int) -> dict[str, WeeklyProjection]:
+    raw = _rows(sleeper, _url(season, week))
 
     out: dict[str, WeeklyProjection] = {}
     for row in raw:
