@@ -73,8 +73,14 @@ def recommend_adds(
     *,
     top_n: int = 10,
     min_vor_gain: float = 5.0,
+    keep: frozenset[str] = frozenset(),
+    starting: frozenset[str] = frozenset(),
 ) -> list["WaiverRecommendation"]:
-    """`faab_curve`/`remaining_budget` are None for a non-FAAB
+    """`keep` are players on your roster never to offer as the drop.
+    `starting` are in this week's best lineup: only a free agent at the same
+    position can push one of them out.
+
+    `faab_curve`/`remaining_budget` are None for a non-FAAB
     (waiver-priority) league -- the add/drop recommendation itself
     (which free agent, who to drop, how much VOR it gains) doesn't
     depend on the acquisition model at all, only the dollar bid suggestion
@@ -88,7 +94,7 @@ def recommend_adds(
             your_by_position.setdefault(prof.position, []).append(pid)
 
     def _worst(pids: Sequence[str]) -> str | None:
-        candidates = [pid for pid in pids if pid in valued]
+        candidates = [pid for pid in pids if pid in valued and pid not in keep]
         if not candidates:
             return None
         return min(candidates, key=lambda pid: valued[pid].vor)
@@ -108,7 +114,10 @@ def recommend_adds(
         if at_cap:
             drop_id = _worst(your_by_position.get(prof.position, []))
         else:
-            drop_id = _worst(your_ids)
+            drop_id = _worst([pid for pid in your_ids if pid not in starting
+                              or profiles[pid].position == prof.position])
+        if drop_id is None and (keep or starting):
+            continue
         baseline = valued[drop_id].vor if drop_id is not None else 0.0
 
         vor_gain = vp.vor - baseline
