@@ -2,6 +2,8 @@
 
 What to build, in what order, and how to split it between AI sessions. The evidence behind each item is in the [research report](research/optimizer-research-report.md); item numbers match its section 7. Tick a box when its pull request merges.
 
+What comes next, an advisor that uses a language model, is planned in the [advisor roadmap](advisor-roadmap.md).
+
 ## The packages
 
 One package is one session, one branch and one pull request into `main`.
