@@ -20,7 +20,7 @@ PICK_UNCERTAINTY_DISCOUNT_RATE: Final[float] = 0.20  # per year; a separate,
 CURVE_ROUND_SIZE: Final[int] = 12  # the curve's rounds and slots are a 12-team draft's
 
 
-def _tertile(pick_in_round: int, round_size: int) -> str:
+def tertile(pick_in_round: int, round_size: int) -> str:
     third = max(1, round(round_size / 3))
     if pick_in_round <= third:
         return "early"
@@ -36,7 +36,7 @@ def _curve_value(curve: Mapping[int, Mapping], overall: int) -> float:
     round_data, slot = curve.get(full_rounds + 1, {}), extra + 1
     value = round_data.get("exact", {}).get(slot)
     if value is None:
-        value = round_data.get(_tertile(slot, CURVE_ROUND_SIZE))
+        value = round_data.get(tertile(slot, CURVE_ROUND_SIZE))
     if value is None:
         value = round_data.get("round_avg", 0.0)
     return value

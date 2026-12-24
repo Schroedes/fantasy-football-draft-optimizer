@@ -38,6 +38,12 @@ actually raises your own team's total value. The same suggestions also
 appear inside the Trade Machine itself once you've picked a partner, so
 you're never stuck guessing what else to ask for.
 
+In a dynasty league, every suggestion also shows our rank beside the
+market's, and nothing is suggested that costs far more than market price.
+The list adds one-for-one swaps for players the app values more than the
+market does. Market ranks come from [RosterAudit](https://rosteraudit.com),
+whose terms allow personal, non-commercial use with credit.
+
 The **Waivers** tab (FAAB leagues only) recommends free-agent adds, which
 bench player to drop for each, and how much to bid -- respecting roster
 construction (it won't suggest stockpiling QBs or TEs beyond what you can

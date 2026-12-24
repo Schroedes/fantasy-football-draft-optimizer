@@ -61,3 +61,11 @@ def _no_live_espn_projections(monkeypatch):
     def _down(season, week):
         raise httpx.ConnectError("network is off in tests")
     monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_dynasty_market(monkeypatch):
+    """Same for RosterAudit's dynasty market values: "down" by default."""
+    def _down(*, te_premium):
+        raise httpx.ConnectError("network is off in tests")
+    monkeypatch.setattr("ffdo.ingest.rosteraudit.fetch", _down)

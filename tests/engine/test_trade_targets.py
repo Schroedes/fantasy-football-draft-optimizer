@@ -4,6 +4,7 @@ import pytest
 
 from ffdo.domain.models import DraftPickAsset, LeagueProfile, PlayerProfile, RosterEntry, ValuedPlayer
 from ffdo.engine import trade_targets
+from ffdo.engine.dynasty_market import DynastyMarket
 
 
 def _league(roster_positions, num_teams=2):
@@ -391,3 +392,105 @@ def test_suggest_for_team_returns_empty_with_no_two_way_fit():
         free_agent_ids=[], your_picks=[],
         pick_curve=_CURVE, current_season=2026, round_size=10)
     assert suggestions == []
+
+
+# ---- with market prices (dynasty) ----
+
+_DYNASTY_LEAGUE = _league(("QB", "RB", "RB", "WR", "WR", "TE", "BN", "BN", "BN", "BN", "BN"))
+_KW = dict(free_agent_ids=[], your_picks=[], pick_curve=_CURVE, current_season=2026, round_size=12)
+
+
+def _market(ranked):
+    """Prices that put the players in this order. "-" fills a rank."""
+    return DynastyMarket(
+        {pid if pid != "-" else f"filler{i}": 1000.0 - i for i, pid in enumerate(ranked)}, {})
+
+
+def _swaps(yours, theirs, valued, ranked, **kw):
+    you, them = _entry(1, yours), _entry(2, theirs)
+    found = trade_targets.suggest(
+        you, [them], [you, them], valued, _DYNASTY_LEAGUE, market=_market(ranked), **{**_KW, **kw})
+    return [(s.offer_player_ids[0], s.target_player_ids[0]) for s in found if s.is_market_swap]
+
+
+def test_swap_gives_the_player_the_market_likes_for_the_one_we_do():
+    valued = {"mine": _vp("mine", "WR", 20), "his": _vp("his", "WR", 60)}
+    assert _swaps(["mine"], ["his"], valued, ["-"] * 9 + ["mine", "his"]) == [("mine", "his")]
+
+
+def test_swap_is_not_offered_when_the_partner_loses_on_the_market():
+    valued = {"mine": _vp("mine", "WR", 20), "his": _vp("his", "WR", 60)}
+    assert _swaps(["mine"], ["his"], valued, ["-"] * 9 + ["his", "mine"]) == []
+
+
+def test_swap_stops_at_the_overpay_limit():
+    valued = {"mine": _vp("mine", "WR", 20), "his": _vp("his", "WR", 60)}
+    fortieth = ["-"] * 39 + ["mine"]
+    assert _swaps(["mine"], ["his"], valued, fortieth + ["-"] * 11 + ["his"]) == [("mine", "his")]  # 52nd
+    assert _swaps(["mine"], ["his"], valued, fortieth + ["-"] * 15 + ["his"]) == []                 # 56th
+
+
+def test_swap_needs_us_to_value_him_more():
+    valued = {"mine": _vp("mine", "WR", 60), "his": _vp("his", "WR", 60)}
+    assert _swaps(["mine"], ["his"], valued, ["mine", "his"]) == []
+
+
+@pytest.mark.parametrize("hurt", ["IR", "Out"])
+def test_swap_leaves_out_injured_players(hurt):
+    # We value an injured player at zero, so he would look like a free chip.
+    mine = _vp("mine", "WR", -90)
+    mine = replace(mine, profile=replace(mine.profile, injury_status=hurt))
+    valued = {"mine": mine, "his": _vp("his", "WR", 60)}
+    assert _swaps(["mine"], ["his"], valued, ["mine", "his"]) == []
+
+
+def test_swap_across_positions_leaves_both_teams_enough_players():
+    te = {f"te{i}": _vp(f"te{i}", "TE", 5) for i in (1, 2)}
+    rb = {f"rb{i}": _vp(f"rb{i}", "RB", 60 + i) for i in range(1, 5)}
+    ranked = ["te1", "te2", "rb1", "rb2", "rb3", "rb4"]
+    assert _swaps(["te1", "te2"], list(rb), {**te, **rb}, ranked)
+    assert _swaps(["te1"], list(rb), {**te, **rb}, ranked) == []                  # your last TE
+    assert _swaps(["te1", "te2"], list(rb)[:3], {**te, **rb}, ranked) == []       # their third RB
+
+
+def test_swap_never_offers_the_end_of_a_bench():
+    valued = {"mine": _vp("mine", "WR", 0), "his": _vp("his", "WR", 60)}
+    assert _swaps(["mine"], ["his"], valued, ["-"] * 249 + ["mine", "his"]) == [("mine", "his")]
+    assert _swaps(["mine"], ["his"], valued, ["-"] * 250 + ["mine", "his"]) == []
+
+
+def test_swap_ignores_players_already_in_the_trade():
+    valued = {"mine": _vp("mine", "WR", 20), "his": _vp("his", "WR", 60)}
+    assert _swaps(["mine"], ["his"], valued, ["mine", "his"],
+                  already_selected_theirs=frozenset({"his"})) == []
+
+
+def test_one_cheap_player_does_not_fill_the_list():
+    valued = {"chip": _vp("chip", "WR", 0), "other": _vp("other", "WR", 10),
+              **{f"t{i}": _vp(f"t{i}", "WR", 60 - i) for i in range(4)}}
+    ranked = ["-"] * 60 + ["chip", "other", "t0", "t1", "t2", "t3"]
+    assert _swaps(["chip", "other"], ["t0", "t1", "t2", "t3"], valued, ranked) == [
+        ("chip", "t0"), ("chip", "t1"), ("other", "t2"), ("other", "t3")]
+
+
+def _need_fit(ranked):
+    """Your TE t1a for their RB r2a, as in the excluded-candidate test above."""
+    valued = {pid: _vp(pid, pos, v) for pid, pos, v in (
+        ("q1", "QB", 20), ("r1a", "RB", 30), ("r1b", "RB", 12), ("r1c", "RB", 5),
+        ("w1a", "WR", 8), ("t1a", "TE", 8), ("t1b", "TE", 6),
+        ("q2", "QB", 15), ("r2a", "RB", 20), ("r2b", "RB", 18), ("w2a", "WR", 32), ("t2a", "TE", 5))}
+    you = _entry(1, ["q1", "r1a", "r1b", "r1c", "w1a", "t1a", "t1b"])
+    them = _entry(2, ["q2", "r2a", "r2b", "w2a", "t2a"])
+    return trade_targets.suggest_for_team(
+        you, them, [you, them], valued, _DYNASTY_LEAGUE, **_KW,
+        already_selected_yours=frozenset({"r1a"}),
+        market=None if ranked is None else _market(ranked))
+
+
+def test_need_fits_must_be_inside_the_price_limit_too():
+    assert len(_need_fit(None)) == 1
+    offer, target = ["t1a"], ["r2a"]
+    assert _need_fit([*offer, *target])
+    assert _need_fit([*target, *offer])                       # a bargain is fine
+    assert _need_fit([*offer, *["-"] * 20, *target]) == []    # far above market
+    assert _need_fit([*offer]) == []                          # no price for the target
