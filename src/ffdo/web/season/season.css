@@ -443,6 +443,33 @@
   flex-shrink: 0;
 }
 
+/* Our rank beside the market's (dynasty leagues) */
+.market-ranks {
+  display: grid;
+  grid-template-columns: auto auto auto auto;
+  justify-content: start;
+  gap: 3px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.market-side, .market-head { color: var(--faint); }
+.market-head, .market-rank { text-align: right; }
+.market-rank {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.tb-suggestion-main .market-ranks { flex-basis: 100%; }
+.tb-row-market {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.legend a, .tb-hint a { color: inherit; }
+
 /* ---- trade builder modal ----
    An overlay, not a tab panel -- rendered into #trade-builder-root (a
    sibling of #season-body, see season.js's SHELL), so it can sit above
