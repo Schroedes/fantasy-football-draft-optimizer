@@ -466,7 +466,7 @@ def test_a_game_moved_just_before_its_window_is_captured_only_at_the_new_time(st
 
 
 @pytest.mark.parametrize(("ahead", "refetched"), [
-    (66, False), (65, True), (0, True), (-5, True), (-6, False)])
+    (66, False), (65, True), (0, True), (-60, True), (-61, False)])
 def test_kickoffs_are_refetched_after_five_minutes_near_a_kickoff(
         store, feeds, ahead, refetched):
     at = KICKOFF - ahead * MINUTE
@@ -476,6 +476,16 @@ def test_kickoffs_are_refetched_after_five_minutes_near_a_kickoff(
     check(store, [], at)
 
     assert ((2026, 16) in feeds.called("kickoffs")) is refetched
+
+
+def test_a_move_noticed_just_after_the_old_time_is_not_a_miss(store, feeds):
+    """The device was off from before the move until after the old kickoff."""
+    check(store, [], OPEN)
+    feeds.kickoffs = {15: [], 16: [KICKOFF + timedelta(hours=3)]}
+
+    check(store, [], KICKOFF + 6 * MINUTE)
+
+    assert SLOT not in {key[1] for key in _missed(store)}
 
 
 def test_kickoffs_are_not_refetched_within_five_minutes(store, feeds):
@@ -504,9 +514,69 @@ def test_having_no_state_at_all_is_a_problem_until_it_arrives(store, feeds):
     check(store, [], OPEN + 5 * MINUTE)
     assert _feed_problems(store) == []
 
+
+_THREE_WEEKS = {14: [KICKOFF - timedelta(days=14)], 15: [KICKOFF - timedelta(days=7)],
+                16: [KICKOFF]}
+
+
+def test_a_state_outage_is_a_problem_once_the_copy_is_a_day_old(store, feeds):
+    feeds.kickoffs = _THREE_WEEKS
+    monday = _utc(2026, 12, 21, 12)
+    check(store, [], monday)
+    good, feeds.nfl_state = feeds.nfl_state, _http_error(503)
+
+    check(store, [], monday + timedelta(hours=24))
+    assert _feed_problems(store) == []
+
+    check(store, [], monday + timedelta(hours=24, minutes=1))
+    assert [problem[0] for problem in _feed_problems(store)] == ["nfl_state"]
+
+    feeds.nfl_state = good
+    check(store, [], monday + timedelta(hours=25))
+    assert _feed_problems(store) == []
+
+
+def test_an_old_state_keeps_producing_slots_while_the_problem_shows(store, feeds):
+    feeds.kickoffs = _THREE_WEEKS
+    check(store, [], OPEN - timedelta(days=7))
     feeds.nfl_state = _http_error(503)
-    check(store, [], OPEN + 120 * MINUTE)
-    assert _feed_problems(store) == []  # the last copy will do
+
+    jobs = check(store, [], OPEN)
+
+    assert {job.slot.name for job in jobs} == {SLOT}
+    assert _feed_problems(store) == [
+        ("nfl_state", "nfl_state", "sleeper", "", "failed", "HTTPStatusError 503")]
+
+
+def test_a_feed_that_broke_in_the_off_season_is_a_problem(store, feeds):
+    feeds.nfl_state["season_type"] = "post"
+    check(store, [], _utc(2027, 2, 1))
+    feeds.nfl_state = _http_error(503)
+
+    check(store, [], _utc(2027, 9, 12, 16, 30))
+
+    assert [problem[0] for problem in _feed_problems(store)] == ["nfl_state"]
+
+
+def test_a_fresh_state_leaves_the_problem_as_it_is(store, feeds):
+    check(store, [], OPEN)
+    store.note("nfl_state", "nfl_state", "sleeper", "", "failed", "x")
+
+    check(store, [], OPEN + 5 * MINUTE)
+
+    assert len(_feed_problems(store)) == 1
+
+
+def test_a_cache_that_cannot_be_written_does_not_stop_the_check(
+        store, feeds, monkeypatch, caplog):
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "cache_put", locked)
+
+    assert {job.slot.name for job in check(store, [], OPEN)} == {SLOT}
+    assert _feed_problems(store) == []
+    assert "nfl_state: OperationalError" in caplog.text
 
 
 def test_having_no_kickoffs_for_this_week_is_a_problem_until_they_arrive(store, feeds):

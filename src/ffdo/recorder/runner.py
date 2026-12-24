@@ -22,7 +22,8 @@ from ffdo.recorder.store import RecordingStore
 Advise = Callable[[list[tuple[str, str]]], dict[tuple[str, str], Any]]
 
 _FRESH = timedelta(hours=1)
-_NEAR_KICKOFF = timedelta(minutes=5)
+_FRESH_NEAR_KICKOFF = timedelta(minutes=5)
+_STATE_OVERDUE = timedelta(hours=24)
 _PROJECTION_SOURCES = ("sleeper", "espn")
 _APP = "app"
 
@@ -59,33 +60,37 @@ def _quietly(change: Callable[..., None], *args: Any, **kwargs: Any) -> None:
 # -- what is due ------------------------------------------------------------
 
 def _cached(store: RecordingStore, key: str, fetch: Callable[[], Any], now: datetime,
-            fresh: timedelta = _FRESH) -> tuple[Any, str | None]:
+            fresh: timedelta = _FRESH) -> tuple[Any, datetime | None, str | None]:
     """`fetch()`, or the saved copy while it is fresh or when fetching fails.
 
-    Also returns why fetching failed, if it did. The value is None when there
-    has never been a copy.
+    Also returns when the value was fetched, and why fetching failed if it did.
+    The value and its time are None when there has never been a copy.
     """
     value, at = store.cache_get(key) or (None, None)
     if at is not None and now - at < fresh:
-        return value, None
+        return value, at, None
     try:
         value = fetch()
     except Exception as exc:
         error = _describe(exc)
         _log.warning("Could not refresh %s: %s", key, error)
-        return value, error
-    store.cache_put(key, value, at=now)
-    return value, None
+        return value, at, error
+    try:
+        store.cache_put(key, value, at=now)
+    except sqlite3.Error as exc:
+        _log.warning("Could not save %s: %s", key, _describe(exc))
+    return value, now, None
 
 
 def _state(store: RecordingStore, now: datetime) -> dict:
-    state, error = _cached(store, "nfl_state", sources.nfl_state, now)
+    """The NFL state, however old: the calendar in it holds for a whole season."""
+    state, at, error = _cached(store, "nfl_state", sources.nfl_state, now)
     problem = ("nfl_state", "nfl_state", "sleeper", "")
-    if state:
+    if error is None and at == now:
         _quietly(store.clear_problem, *problem)
-        return state
-    _quietly(store.note, *problem, "failed", error or "no state", at=now)
-    return {}
+    elif error is not None and (at is None or now - at > _STATE_OVERDUE):
+        _quietly(store.note, *problem, "failed", error, at=now)
+    return state or {}
 
 
 def _kickoffs(store: RecordingStore, state: dict, week: int, now: datetime) -> list[datetime]:
@@ -95,8 +100,10 @@ def _kickoffs(store: RecordingStore, state: dict, week: int, now: datetime) -> l
     away = [datetime.fromisoformat(time) - now for time in known]
     if not known:
         fresh = timedelta(0)
-    elif any(-_NEAR_KICKOFF <= wait <= timedelta(hours=1) + _NEAR_KICKOFF for wait in away):
-        fresh = _NEAR_KICKOFF  # a game can still move just before its window
+    elif any(timedelta(minutes=-60) <= wait <= timedelta(minutes=65) for wait in away):
+        # A game can move just before its window. Afterwards, an old copy would
+        # report a miss at a time the game was no longer due.
+        fresh = _FRESH_NEAR_KICKOFF
     else:
         fresh = _FRESH
 
@@ -104,7 +111,7 @@ def _kickoffs(store: RecordingStore, state: dict, week: int, now: datetime) -> l
         # An empty answer must not replace times that are already known.
         return [time.isoformat() for time in sources.kickoffs(season, week)] or known
 
-    times, error = _cached(store, key, fetch, now, fresh)
+    times, _, error = _cached(store, key, fetch, now, fresh)
     problem = ("kickoffs", f"kickoffs:{season}:w{week:02d}", "espn", "")
     if times or (error is None and now < week_friday(now, state, week)):
         _quietly(store.clear_problem, *problem)
