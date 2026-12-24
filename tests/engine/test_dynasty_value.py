@@ -45,10 +45,10 @@ def test_a_young_player_beats_an_older_one_who_scores_a_bit_more_today():
     assert _worth(200.0, 23, goal="now") < _worth(230.0, 31, goal="now")
 
 
-def test_this_season_counts_for_what_is_left_of_it_but_at_least_half():
-    # He declines, so the more this season counts, the more he is worth.
-    whole, half, over = (_worth(230.0, 31, season_left=left) for left in (1.0, 0.5, 0.0))
-    assert whole > half == over
+def test_this_season_counts_only_for_what_is_left_of_it():
+    # He declines, so the more of the season is left, the more he is worth.
+    values = [_worth(230.0, 31, season_left=left) for left in (1.0, 0.5, 0.0)]
+    assert values == sorted(values, reverse=True) and len(set(values)) == 3
 
 
 def test_missing_this_season_costs_nothing_once_it_is_over():

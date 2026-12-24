@@ -12,7 +12,7 @@ Noah asked for this on 2026-12-24: values ranked players as if only this season 
 
 1. **Expected points** for this season and each of the next five, from the share of his points a player keeps at each age (`DYNASTY_POINTS_KEPT`). A player who left the league counts as zero, so the share covers decline, injuries and retirement. `scripts/fit_dynasty_ageing.py` fits it on Sleeper's season stats since 2013.
 2. **Each season is compared with a replacement starter on its own.** The outlook is uncertain, more so every year, and a player who disappoints can be benched. So a player just below the line is worth something, and nobody is worth less than zero.
-3. **This season counts for what is left of it, but at least half. Each of the next five counts in full.** The floor is there because this season is the best evidence of what a player does next (see the mid-season test). There is no yearly discount, because Noah wants to keep winning. In the test below, a 15% discount gained 2.5 points more this season and 1.2 fewer in each later one.
+3. **This season counts for what is left of it. Each of the next five counts in full.** Late in a season that ranks players slightly less accurately, and leans younger (see the mid-season test). There is no yearly discount, because Noah wants to keep winning. In the test below, a 15% discount gained 2.5 points more this season and 1.2 fewer in each later one.
 4. **Win now** is a switch on the Targets tab. It counts only the next season's worth of games: what is left of this season, and the rest from the next one. Each trade then also shows its long-term change. Every other screen uses rule 3.
 5. **Injured reserve** still costs a player the rest of this season only.
 
@@ -39,11 +39,13 @@ There are no mid-season market prices to test swaps with, so this checks only ho
 |---|---|---|
 | Before | 0.646 | 0.612 |
 | Before, with its age curve refitted on the six seasons before each test year | 0.643 | 0.602 |
-| This season counts for what is left of it | 0.637 | 0.585 |
-| **The same, but at least half (used)** | 0.646 | 0.600 |
+| **This season counts for what is left of it (used)** | 0.637 | 0.585 |
+| The same, but at least half | 0.646 | 0.600 |
 | This season always counts in full | 0.650 | 0.608 |
 
-The first version had no floor and ranked players worse than before. The floor wins back most of that, so late in a season the new values rank players about as well as the old ones, not better. After 5 weeks they are slightly better (0.620 against 0.610). Counting this season in full ranks a little better still, but it offered Noah a 37-year-old for a 24-year-old in week 16, when his season can't help anymore. That choice is Claude's.
+So late in a season this version ranks later seasons slightly worse than the values it replaces, and the next one too. After 5 weeks it is slightly better for later seasons (0.620 against 0.610).
+
+It was chosen anyway because Noah asked for values that lean young and don't trade young players away, and what a player did in a season that is nearly over can't help anymore. Counting this season for at least half was tried. It was more accurate, but in week 16 of 2026 it made 7 of the 10 trade targets in one of Noah's two leagues older than the player given up, against 3 of 10 without it. Noah has not confirmed this choice. To change it, put a minimum on the first weight in `dynasty_value.value`.
 
 ## Limits
 
