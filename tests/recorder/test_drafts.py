@@ -24,6 +24,7 @@ from ffdo.recorder.store import RecordingStore
 
 T0 = datetime(2026, 8, 25, 1, 0, tzinfo=timezone.utc)
 MINUTE = timedelta(minutes=1)
+HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 
 SLEEPER, MOCK, ESPN = "sleeper:L1:2026", "sleeper-mock:D1:2026", "espn:77:2026"
@@ -369,20 +370,90 @@ def test_one_failing_draft_does_not_stop_the_others(store, sleeper):
     assert [(p.league_key, p.status) for p in store.problems()] == [(ESPN, "failed")]
 
 
-def test_gives_up_fourteen_days_after_the_first_board(store, sleeper):
-    sleeper.meta = _draft("drafting")
-    save_board(store, _league(), _board(0), T0)
-    save_board(store, _league(), _board(1), T0 + 3 * DAY)
+def test_a_board_opened_weeks_before_the_draft_still_gets_its_picks(store, sleeper):
+    opened = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    completed = datetime(2026, 8, 25, 3, 0, tzinfo=timezone.utc)
+    save_board(store, _league(), _board(), opened)
+    sleeper.meta = _draft("pre_draft")
+    for hours in range(48, 0, -1):
+        _finish_all(store, completed - hours * HOUR)
+    assert store.load("draft_picks") == [] and store.problems() == []
 
-    _finish_all(store, T0 + 14 * DAY)
+    sleeper.meta = _draft()
+    for hours in range(7):
+        _finish_all(store, completed + hours * HOUR)
+
+    [row] = store.load("draft_picks")
+    assert datetime.fromisoformat(row.captured_at) <= completed + 6 * HOUR
+
+
+def test_an_unfinished_draft_is_checked_often_only_on_its_first_day(store, sleeper):
+    sleeper.meta = _draft("drafting")
+    save_board(store, _league(), _board(0), T0 - 3 * DAY)
+    save_board(store, _league(), _board(1), T0)  # the latest board is what counts
+
+    for minutes in (0, 5, 10, 23 * 60 + 59):
+        _finish_all(store, T0 + minutes * MINUTE)
+    assert len(sleeper.calls) == 4
+
+    checked = []
+    for minutes in range(24 * 60, 48 * 60, 30):
+        sleeper.calls.clear()
+        _finish_all(store, T0 + minutes * MINUTE)
+        if sleeper.calls:
+            checked.append(minutes // 60)
+    assert checked == [24, 30, 36, 42]
+    assert store.problems() == []
+
+
+def test_a_failure_waits_six_hours_once_the_board_is_a_day_old(store, sleeper):
+    sleeper.meta = httpx.ReadTimeout("slow")
+    save_board(store, _league(), _board(), T0)
+    failed = T0 + DAY - MINUTE
+
+    _finish_all(store, failed)
+    _finish_all(store, failed + 6 * HOUR - MINUTE)
+    assert len(sleeper.calls) == 1
+    _finish_all(store, failed + 6 * HOUR)
+    assert len(sleeper.calls) == 2
+
+
+@pytest.mark.parametrize("method", ["cache_get", "cache_put"])
+def test_failing_to_remember_a_check_does_not_stop_the_others(store, sleeper, monkeypatch, method):
+    save_board(store, _league(draft_id="D1"), _board(), T0)
+    save_board(store, _league("sleeper:L2:2026", draft_id="D2"), _board(), T0)
+    sleeper.meta = _draft("drafting")
+    real = getattr(store, method)
+    tried = []
+
+    def locked_once(*args, **kwargs):
+        tried.append(args[0])
+        if len(tried) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, method, locked_once)
+    _finish_all(store, T0 + 2 * DAY)
+
+    assert sorted(tried) == ["draft_check:D1", "draft_check:D2"]
+    assert ("meta", tried[1].removeprefix("draft_check:")) in sleeper.calls
+
+
+def test_gives_up_120_days_after_the_latest_board(store, sleeper):
+    sleeper.meta = _draft("drafting")
+    latest = T0 + 3 * DAY
+    save_board(store, _league(), _board(0), T0)
+    save_board(store, _league(), _board(1), latest)
+
+    _finish_all(store, latest + 120 * DAY)
     assert len(sleeper.calls) == 1 and store.problems() == []
 
-    _finish_all(store, T0 + 14 * DAY + MINUTE)
-    _finish_all(store, T0 + 15 * DAY)
+    _finish_all(store, latest + 120 * DAY + 6 * HOUR)
+    _finish_all(store, latest + 121 * DAY)
     assert len(sleeper.calls) == 1
     [problem] = store.problems()
     assert (problem.slot, problem.source, problem.status, problem.updated_at) == (
-        "D1", "sleeper", "missed", (T0 + 14 * DAY + MINUTE).isoformat())
+        "D1", "sleeper", "missed", (latest + 120 * DAY + 6 * HOUR).isoformat())
 
 
 # -- bids -------------------------------------------------------------------

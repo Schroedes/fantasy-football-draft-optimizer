@@ -22,8 +22,10 @@ from ffdo.recorder.store import RecordingStore
 
 _BOARD = "draft_board"
 _PICKS = "draft_picks"
+_LIVE_FOR = timedelta(hours=24)  # after its latest board, a draft may still be going on
 _RETRY_AFTER = timedelta(minutes=30)
-_GIVE_UP_AFTER = timedelta(days=14)
+_CHECK_EVERY = timedelta(hours=6)
+_GIVE_UP_AFTER = timedelta(days=120)
 _WARN_EVERY = 60.0  # seconds
 
 _log = logging.getLogger(__name__)
@@ -126,34 +128,55 @@ def finish_draft(store: RecordingStore, league_key: str, draft_id: str, season: 
         return False
 
 
+def _is_due(store: RecordingStore, key: tuple[str, str, str, str], is_live: bool,
+            now: datetime) -> bool:
+    """Whether enough time has passed since the last look at this draft."""
+    problem = store.problem(*key)
+    looks = [] if problem is None else [datetime.fromisoformat(problem.updated_at)]
+    if is_live:
+        wait = _RETRY_AFTER
+    else:
+        wait = _CHECK_EVERY
+        remembered = store.cache_get(f"draft_check:{key[1]}")
+        looks += [] if remembered is None else [remembered[1]]
+    return all(now - look >= wait for look in looks)
+
+
 def finish_drafts(store: RecordingStore, now: datetime, *,
                   espn_credential: Callable[[], ProviderCredential | None]) -> None:
     """Look for the final picks of every draft whose board was recorded.
 
     This goes by the recordings alone, because the user may have removed the league.
+    A board can be opened weeks before its draft, so an old one is checked less
+    often but for a long time.
     """
-    first_board, saved = {}, set()
-    for row in store.index():  # newest first, so the first board is the last to be set
+    latest_board, saved = {}, set()
+    for row in store.index():  # newest first
         if row.kind == _BOARD:
             draft_id = row.slot.rpartition(":")[0]
-            first_board[row.league_key, draft_id] = datetime.fromisoformat(row.captured_at)
+            latest_board.setdefault((row.league_key, draft_id),
+                                    datetime.fromisoformat(row.captured_at))
         elif row.kind == _PICKS:
             saved.add((row.league_key, row.slot))
+    given_up = {(p.league_key, p.slot) for p in store.problems()
+                if p.kind == _PICKS and p.status == "missed"}
 
-    for (league_key, draft_id), started in first_board.items():
-        if (league_key, draft_id) in saved:
+    for (league_key, draft_id), seen in latest_board.items():
+        if (league_key, draft_id) in saved | given_up:
             continue
         key = (_PICKS, draft_id, _source(league_key), league_key)
-        problem = store.problem(*key)
-        if problem is not None and problem.status == "missed":
-            continue
-        if now - started > _GIVE_UP_AFTER:
-            _quietly(store.note, *key, "missed", "no final picks within 14 days", at=now)
-        elif problem is None or (
-                now - datetime.fromisoformat(problem.updated_at) >= _RETRY_AFTER):
-            season = int(league_key.rpartition(":")[2])
-            finish_draft(store, league_key, draft_id, season, now,
-                         espn_credential=espn_credential)
+        is_live = now - seen < _LIVE_FOR
+        try:
+            if now - seen > _GIVE_UP_AFTER:
+                store.note(*key, "missed", "no final picks within 120 days", at=now)
+            elif _is_due(store, key, is_live, now):
+                season = int(league_key.rpartition(":")[2])
+                done = finish_draft(store, league_key, draft_id, season, now,
+                                    espn_credential=espn_credential)
+                if not (done or is_live):
+                    store.cache_put(f"draft_check:{draft_id}", True, at=now)
+        except Exception as exc:  # the other drafts still get their turn
+            _log.warning("Could not check draft %s: %s", draft_id, _describe(exc))
 
 
 # -- auction bids -----------------------------------------------------------
