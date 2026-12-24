@@ -154,6 +154,7 @@ const BOARD_MARKUP = `
       <button data-pos="DEF">DEF</button>
       <button data-pos="K">K</button>
       <label class="hide-drafted"><input type="checkbox" id="hide-drafted" checked> Hide drafted</label>
+      <label id="room-mix-switch" class="hide-drafted" hidden title="Rank players halfway between our value and the room's ADP"><input type="checkbox" id="room-mix"> Room ADP mix (experimental)</label>
       <input id="search" type="search" placeholder="Search players&hellip;" autocomplete="off">
     </nav>
     <div id="room-note" class="room-note" hidden></div>
@@ -179,6 +180,18 @@ const BOARD_MARKUP = `
 let _leagueKey = null;
 let _container = null;
 let _meta = null;
+
+// The snake board's experimental ranking (src/ffdo/engine/snake_mix.py): off
+// until switched on, and remembered per league in this browser.
+const roomMixKey = () => `ffdo.roomMix.${_leagueKey}`;
+
+function wantsRoomMix() {
+  try {
+    return localStorage.getItem(roomMixKey()) === "on";
+  } catch {
+    return false;  // storage is blocked
+  }
+}
 
 // Every mutable bit of board UI state, rebuilt from scratch on each mount() so
 // a league switch in the shell (which re-imports this cached module and calls
@@ -209,6 +222,7 @@ function freshState() {
     // this false; it resumes once the next real nomination comes in.
     bidIsLive: true,
     expandedRoster: null,
+    roomMix: wantsRoomMix(),
     data: null,
     // setInterval handles, owned by mount(); cleared when the draft completes
     // and the screen switches to season mode.
@@ -230,12 +244,14 @@ let _epoch = 0;
 
 async function refresh() {
   const myEpoch = _epoch;
+  const mixed = state.roomMix;
   try {
-    const res = await fetch(`/api/leagues/${encodeURIComponent(_leagueKey)}/board`);
+    const res = await fetch(`/api/leagues/${encodeURIComponent(_leagueKey)}/board${mixed ? "?room_mix=true" : ""}`);
     if (myEpoch !== _epoch) return;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (myEpoch !== _epoch) return;
+    // The switch was flipped meanwhile, and that asked for a board of its own.
+    if (myEpoch !== _epoch || mixed !== state.roomMix) return;
     state.data = data;
     // The draft finished: stop polling the board and hand the screen to the
     // season screen (src/ffdo/web/season/season.js). Only the heavy
@@ -356,6 +372,7 @@ function visibleRows() {
   rows = rows.slice().sort((a, b) => {
     const av = a[key], bv = b[key];
     if (av === bv) return 0;
+    if (av === null || bv === null) return av === null ? 1 : -1;  // no value goes last
     return av < bv ? -1 * dir : 1 * dir;
   });
   return rows.slice(0, MAX_RENDERED_ROWS);
@@ -365,8 +382,13 @@ function render() {
   const d = state.data;
   if (!d) return;
 
+  // Those two columns are only there with the room mix.
+  if (!d.room_mix && ["score", "adp"].includes(state.sortKey)) {
+    state.sortKeyIsDefault = true;
+    state.sortDir = "desc";
+  }
   if (state.sortKeyIsDefault) {
-    state.sortKey = d.format === "snake" ? "lineup_value" : "vor";
+    state.sortKey = d.room_mix ? "score" : d.format === "snake" ? "lineup_value" : "vor";
   }
 
   document.getElementById("inflation").textContent =
@@ -411,21 +433,41 @@ function renderMoneyHeader() {
   if (d.format === "snake") {
     th.textContent = "Survives";
     th.dataset.sort = "survival";
-    th.colSpan = 2;
-    thBaseline.hidden = true;
+    th.colSpan = d.room_mix ? 1 : 2;
+    thBaseline.hidden = !d.room_mix;
+    thBaseline.textContent = "ADP";
+    thBaseline.dataset.sort = "adp";
   } else {
     th.textContent = "Adj $";
     th.dataset.sort = "adjusted";
     th.colSpan = 1;
     thBaseline.hidden = false;
+    thBaseline.textContent = "Fair $";
+    thBaseline.dataset.sort = "baseline";
   }
   document.getElementById("th-lineup-value").hidden = d.format !== "snake";
 
   // Only with past auctions to learn from does the board suggest a bid.
   const seasons = d.room_seasons;
-  document.getElementById("th-bid").hidden = !seasons;
+  const thBid = document.getElementById("th-bid");
+  thBid.hidden = !seasons && !d.room_mix;
+  thBid.textContent = d.room_mix ? "Score" : "Bid $";
+  thBid.dataset.sort = d.room_mix ? "score" : "bid";
+  thBid.title = d.room_mix
+    ? "What taking him now is worth to your roster, in points"
+    : "10% under Adj $, and never more than you can afford";
+  document.getElementById("room-mix-switch").hidden = d.format !== "snake";
+  document.getElementById("room-mix").checked = state.roomMix;
+
   const note = document.getElementById("room-note");
-  note.hidden = !seasons;
+  note.hidden = !seasons && d.room_mix === undefined;
+  if (d.room_mix) {
+    note.textContent = "Score is halfway between our value and the room's ADP, minus half of what "
+      + "waiting would still get you. Experimental: it helped in tests on your own leagues, "
+      + "but not in 437 drafts from other leagues.";
+  } else if (d.room_mix === false) {
+    note.textContent = "There aren't enough ADPs yet for the room mix, so this is the usual board.";
+  }
   if (seasons) {
     const years = seasons.length > 1
       ? `${seasons.slice(0, -1).join(", ")} and ${seasons.at(-1)}` : seasons[0];
@@ -563,7 +605,7 @@ function renderTable() {
   const isSnake = state.data.format === "snake";
 
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="${isSnake || state.data.room_seasons ? 10 : 9}" class="empty-msg">No players match the current filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${state.data.room_mix ? 11 : isSnake || state.data.room_seasons ? 10 : 9}" class="empty-msg">No players match the current filters.</td></tr>`;
     return;
   }
 
@@ -580,7 +622,10 @@ function renderTable() {
     const money = p.baseline !== undefined
       ? `<td>$${p.baseline}</td><td class="adj-cell">$${p.adjusted}</td>`
         + (p.bid !== undefined ? `<td class="bid-cell">$${p.bid}</td>` : "")
-      : `<td colspan="2">${survivalCell(p.survival)}</td>`;
+      : state.data.room_mix
+        ? `<td>${p.adp ?? "—"}</td><td>${survivalCell(p.survival)}</td>`
+          + `<td class="bid-cell">${p.score ?? "—"}</td>`
+        : `<td colspan="2">${survivalCell(p.survival)}</td>`;
     const lineupValue = isSnake ? `<td class="lineup-value-cell">${p.lineup_value}</td>` : "";
     return `<tr class="${classes}" data-id="${p.player_id}">
       <td></td>
@@ -644,6 +689,9 @@ function renderNominated() {
     priceMix.textContent = p.room_price === null
       ? `Our value $${p.our_price} · no room price for this position`
       : `Our value $${p.our_price} · Room pays $${p.room_price}`;
+  } else if (d.room_mix) {
+    priceMix.hidden = false;
+    priceMix.textContent = `Our value ${p.our_value} · Room's ADP says ${p.room_value} · Mix ${p.mix_value}`;
   }
 
   document.getElementById("nom-baseline-label").textContent = isAuction ? "Baseline" : "Survival";
@@ -824,6 +872,14 @@ function wireBoard() {
     render();
   });
 
+  document.getElementById("room-mix").addEventListener("change", e => {
+    state.roomMix = e.target.checked;
+    try {
+      localStorage.setItem(roomMixKey(), state.roomMix ? "on" : "off");
+    } catch { /* storage is blocked, so it lasts until the page closes */ }
+    refresh();
+  });
+
   document.getElementById("search").addEventListener("input", e => {
     state.search = e.target.value;
     render();
@@ -837,7 +893,7 @@ function wireBoard() {
         state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
       } else {
         state.sortKey = key;
-        state.sortDir = "desc";
+        state.sortDir = key === "adp" ? "asc" : "desc";  // the lowest ADP goes first
       }
       render();
     }));
@@ -898,9 +954,9 @@ export function mount(container, leagueKey, meta) {
   // state so league B never opens wearing league A's filter/sort/nomination.
   clearInterval(state.pollId);
   clearInterval(state.livePollId);
+  _leagueKey = leagueKey;  // freshState() reads this league's own switch
   state = freshState();
   _epoch++;
-  _leagueKey = leagueKey;
   _container = container;
   _meta = meta;
   container.innerHTML = BOARD_MARKUP;

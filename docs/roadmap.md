@@ -17,7 +17,7 @@ One package is one session, one branch and one pull request into `main`.
 | ☑ | **G. Late-scratch alert** | 8 | `engine/weekly_lineup.py`, lineup part of `web/season/` | C | Medium |
 | ☑ | **H. Dynasty trade targets** | 13 market rank beside our value | `engine/trade_targets.py`, trade part of `web/season/` | A, E | Medium |
 | ☑ | **I. Chopped screen** | 10 risk of being cut, hoarding warning | New engine file and new screen | C | Medium |
-| ☐ | **J. Snake option (optional)** | 3 opponent model, 1 ADP mix as a switch, off by default | `engine/market.py`, `engine/snake_plan.py`, snake half of `api/board.py` | B, F | Medium |
+| ☑ | **J. Snake option (optional)** | 3 opponent model, 1 ADP mix as a switch, off by default | `engine/opponents.py`, `engine/snake_mix.py`, snake half of `api/board.py` | B, F | Medium |
 
 **Package C is the groundwork.** `api/app.py` calls `roster_value` separately in nine places and fetches weekly projections in four. Do this before anything that changes either:
 
