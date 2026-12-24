@@ -274,6 +274,10 @@ class RecordingStore:
                 "SELECT * FROM problems ORDER BY updated_at DESC, rowid DESC").fetchall()
         return [Problem(**dict(row)) for row in rows]
 
+    def clear_problem(self, kind: str, slot: str, source: str, league_key: str = "") -> None:
+        with self._open() as conn:
+            conn.execute(f"DELETE FROM problems WHERE {_KEY}", (kind, slot, source, league_key))
+
     # -- cache -------------------------------------------------------------
 
     def cache_put(self, key: str, value: Any, *, at: datetime | None = None) -> None:

@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
+from ffdo.recorder import schedule
 from ffdo.recorder.schedule import Slot, current_week, recording_day, slots
 
 
@@ -72,27 +73,49 @@ def test_no_season_slots_from_january_to_july(month):
 
 # -- current week -----------------------------------------------------------
 
+@pytest.mark.parametrize(("now", "expected"), [
+    (_utc(2026, 9, 1, 15, 59), None),
+    (_utc(2026, 9, 1, 16), 1),  # recording day September 1, eight days before
+    (_utc(2026, 9, 10, 17), 1),
+    (_utc(2026, 9, 15, 7, 59), 1),
+    (_utc(2026, 9, 15, 8), 2),
+    (_utc(2026, 12, 22, 7, 59), 15),
+    (_utc(2026, 12, 23), 16),
+    (_utc(2027, 1, 12, 7, 59), 18),
+    (_utc(2027, 1, 12, 8), None),
+])
+@pytest.mark.parametrize("live", [(3, "pre"), (7, "regular"), (1, "post")])
+def test_current_week_follows_the_calendar_whatever_the_live_state_says(now, expected, live):
+    assert current_week(now, _state(*live)) == expected
+
+
+def test_week_one_begins_on_the_tuesday_on_or_before_the_start():
+    for start in ("2026-09-08", "2026-09-10", "2026-09-14"):
+        assert current_week(_utc(2026, 9, 15, 7, 59), _state(start=start)) == 1
+        assert current_week(_utc(2026, 9, 15, 8), _state(start=start)) == 2
+
+
+@pytest.mark.parametrize("start", [None, "soon", "2027-09-09"])
 @pytest.mark.parametrize(("week", "season_type", "expected"), [
     (1, "regular", 1), (18, "regular", 18), (0, "regular", None), (19, "regular", None),
-    (3, "post", None), (3, "off", None),
+    (3, "post", None), (3, "pre", None),
 ])
-def test_current_week_is_only_known_in_the_regular_season(week, season_type, expected):
-    assert current_week(_utc(2026, 12, 20), _state(week, season_type)) == expected
+def test_without_this_seasons_start_date_the_live_week_is_used(
+        start, week, season_type, expected):
+    assert current_week(_utc(2026, 12, 20), _state(week, season_type, start=start)) == expected
 
 
 def test_current_week_is_unknown_without_a_state():
     assert current_week(_utc(2026, 9, 6), {}) is None
 
 
-@pytest.mark.parametrize(("now", "expected"), [
-    (_utc(2026, 8, 31), None),
-    (_utc(2026, 9, 2), 1),
-    (_utc(2026, 9, 6), 1),
-    (_utc(2026, 9, 10, 0, 19), 1),  # opening night, still September 9 in the US
-    (_utc(2026, 9, 10, 17), None),
+@pytest.mark.parametrize(("now", "state", "week", "expected"), [
+    (_utc(2026, 9, 3), _state(), 1, _utc(2026, 9, 11, 17)),
+    (_utc(2026, 12, 23), _state(), 16, _utc(2026, 12, 25, 17)),
+    (_utc(2026, 12, 29, 7), _state(start=None), 16, _utc(2026, 12, 25, 17)),
 ])
-def test_week_one_applies_just_before_the_season_starts(now, expected):
-    assert current_week(now, _state(3, "pre")) == expected
+def test_week_friday(now, state, week, expected):
+    assert schedule.week_friday(now, state, week) == expected
 
 
 def test_week_one_has_slots_three_days_before_the_start():
@@ -161,11 +184,14 @@ def test_evenings_from_before_the_season_are_left_out():
                                         "evening:2026-09-04"]
 
 
-def test_an_open_evening_is_kept_when_the_season_is_early():
-    found = slots(_utc(2026, 8, 28, 3), _state(1), {})
+def test_evenings_ignore_a_start_date_from_another_season():
+    found = slots(_utc(2026, 12, 23, 3), _state(start="2027-09-09"), {})
 
-    assert _names(found, "evening") == ["evening:2026-08-28"]
+    assert len(_names(found, "evening")) == 7
 
 
-def test_no_slots_after_the_regular_season():
-    assert slots(_utc(2027, 1, 20, 3), _state(1, "post"), {1: _WEEK_16, 18: _WEEK_16}) == []
+@pytest.mark.parametrize("season_type", ["regular", "post"])
+def test_no_slots_after_week_18(season_type):
+    known = {week: _WEEK_16 for week in range(1, 20)}
+
+    assert slots(_utc(2027, 1, 12, 9), _state(18, season_type), known) == []

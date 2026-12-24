@@ -167,13 +167,14 @@ def test_a_window_closes_at_kickoff(store, feeds):
     assert check(store, [], KICKOFF) == []
 
 
-def test_state_and_kickoffs_are_fetched_at_most_hourly(store, feeds):
-    check(store, [], OPEN)
-    check(store, [], OPEN + 5 * MINUTE)
+def test_state_and_kickoffs_are_fetched_hourly_when_no_game_is_near(store, feeds):
+    wednesday = _utc(2026, 12, 23, 12)
+    check(store, [], wednesday)
+    check(store, [], wednesday + 59 * MINUTE)
     assert feeds.called("nfl_state") == [()]
     assert feeds.called("kickoffs").count((2026, 16)) == 1
 
-    check(store, [], OPEN + 61 * MINUTE)
+    check(store, [], wednesday + 60 * MINUTE)
     assert feeds.called("nfl_state") == [(), ()]
     assert feeds.called("kickoffs").count((2026, 16)) == 2
 
@@ -323,16 +324,48 @@ def test_state_down_in_august_still_records_the_season_snapshot(store, feeds):
     assert feeds.called("sleeper_season") == feeds.called("espn_season") == [(2027,)]
 
 
-def test_state_down_uses_a_copy_under_three_days_old(store, feeds):
-    check(store, [], KICKOFF - timedelta(days=2, hours=23))
+def test_state_down_from_tuesday_to_saturday_still_records_thursday_night(store, feeds):
+    """The saved state is from the week before; the calendar still finds this one."""
+    thursday = _utc(2026, 12, 25, 1, 15)
+    feeds.nfl_state["week"] = 15
+    feeds.kickoffs = {14: [], 15: [_utc(2026, 12, 20, 18)], 16: [thursday, KICKOFF]}
+    check(store, [], _utc(2026, 12, 21, 12))
     feeds.nfl_state = _http_error(503)
-    assert len(check(store, [], OPEN)) == 2
+
+    for hours in range(0, 24 * 5):
+        at = _utc(2026, 12, 22, 8, 30) + timedelta(hours=hours)
+        _run(store, check(store, [], at), at)
+
+    assert len(store.load(slot="weekly:2026:w16:2026-12-25T01:15Z")) == 2
+    assert len(store.load(slot="weekly:2026:w16:fri")) == 2
 
 
-def test_state_older_than_three_days_is_not_used(store, feeds):
-    check(store, [], OPEN - timedelta(days=3))
+def test_state_down_in_september_does_not_invent_missed_season_days(store, feeds):
+    feeds.nfl_state = {"season": 2027, "week": 1, "season_type": "regular",
+                       "season_start_date": "2027-09-09"}
+    feeds.kickoffs = {week: [_utc(2027, 9, 12, 17)] for week in range(1, 5)}
+    check(store, [], _utc(2027, 9, 14, 17))
     feeds.nfl_state = _http_error(503)
-    assert check(store, [], OPEN) == []
+
+    for day in range(15, 31):
+        check(store, [], _utc(2027, 9, day, 17))
+
+    missed = {key[1] for key in _missed(store) if key[1].startswith("season:")}
+    assert "season:2027-09-08" in missed
+    assert max(missed) == "season:2027-09-08"
+
+
+def test_pre_all_through_opening_weekend_still_records_it(store, feeds):
+    feeds.nfl_state |= {"season_type": "pre", "week": 4}
+    sunday, monday = _utc(2026, 9, 13, 17), _utc(2026, 9, 15, 0, 15)
+    feeds.kickoffs = {1: [_utc(2026, 9, 10, 0, 20), sunday, monday]}
+
+    for at in (_utc(2026, 9, 11, 18), sunday - 30 * MINUTE, monday - 30 * MINUTE):
+        _run(store, check(store, [], at), at)
+
+    assert [r.slot for r in store.load("weekly_projections", source="espn")] == [
+        "weekly:2026:w01:fri", "weekly:2026:w01:2026-09-13T17:00Z",
+        "weekly:2026:w01:2026-09-15T00:15Z"]
 
 
 @pytest.mark.parametrize("answer", [_http_error(503), {15: [], 16: []}], ids=["error", "empty"])
@@ -415,6 +448,114 @@ def test_moved_kickoff_uses_the_new_time_without_a_miss(store, feeds):
 
     assert {job.slot.name for job in jobs} == {"weekly:2026:w16:2026-12-27T21:00Z"}
     assert SLOT not in {key[1] for key in _missed(store)}
+
+
+def test_a_game_moved_just_before_its_window_is_captured_only_at_the_new_time(store, feeds):
+    old_opens = KICKOFF - 60 * MINUTE
+    moved = KICKOFF + 40 * MINUTE
+
+    at = old_opens - 30 * MINUTE
+    while at < moved + 10 * MINUTE:
+        if at >= old_opens - 20 * MINUTE:
+            feeds.kickoffs = {15: [], 16: [moved]}
+        _run(store, check(store, [], at), at)
+        at += 5 * MINUTE
+
+    assert {r.slot for r in store.load()} == {"weekly:2026:w16:2026-12-27T18:40Z"}
+    assert SLOT not in {p.slot for p in store.problems()}
+
+
+@pytest.mark.parametrize(("ahead", "refetched"), [
+    (66, False), (65, True), (0, True), (-5, True), (-6, False)])
+def test_kickoffs_are_refetched_after_five_minutes_near_a_kickoff(
+        store, feeds, ahead, refetched):
+    at = KICKOFF - ahead * MINUTE
+    check(store, [], at - 5 * MINUTE)
+    feeds.calls.clear()
+
+    check(store, [], at)
+
+    assert ((2026, 16) in feeds.called("kickoffs")) is refetched
+
+
+def test_kickoffs_are_not_refetched_within_five_minutes(store, feeds):
+    check(store, [], OPEN)
+    feeds.calls.clear()
+
+    check(store, [], OPEN + 4 * MINUTE)
+
+    assert (2026, 16) not in feeds.called("kickoffs")
+
+
+# -- feeds that leave nothing to go on ----------------------------------------
+
+def _feed_problems(store):
+    return [(p.kind, p.slot, p.source, p.league_key, p.status, p.detail)
+            for p in store.problems() if p.kind in ("nfl_state", "kickoffs")]
+
+
+def test_having_no_state_at_all_is_a_problem_until_it_arrives(store, feeds):
+    good, feeds.nfl_state = feeds.nfl_state, _http_error(503)
+    check(store, [], OPEN)
+    assert _feed_problems(store) == [
+        ("nfl_state", "nfl_state", "sleeper", "", "failed", "HTTPStatusError 503")]
+
+    feeds.nfl_state = good
+    check(store, [], OPEN + 5 * MINUTE)
+    assert _feed_problems(store) == []
+
+    feeds.nfl_state = _http_error(503)
+    check(store, [], OPEN + 120 * MINUTE)
+    assert _feed_problems(store) == []  # the last copy will do
+
+
+def test_having_no_kickoffs_for_this_week_is_a_problem_until_they_arrive(store, feeds):
+    good, feeds.kickoffs = feeds.kickoffs, _http_error(503)
+    wednesday = _utc(2026, 12, 23)
+    check(store, [], wednesday)
+    assert _feed_problems(store) == [
+        ("kickoffs", "kickoffs:2026:w16", "espn", "", "failed", "HTTPStatusError 503")]
+
+    feeds.kickoffs = good
+    check(store, [], wednesday + 5 * MINUTE)
+    assert _feed_problems(store) == []
+
+
+def test_undecided_kickoffs_are_a_problem_only_from_friday(store, feeds):
+    feeds.kickoffs = {15: [], 16: []}
+    friday = _utc(2026, 12, 25, 17)
+
+    check(store, [], friday - MINUTE)
+    assert _feed_problems(store) == []
+
+    check(store, [], friday)
+    [problem] = _feed_problems(store)
+    assert problem[:5] == ("kickoffs", "kickoffs:2026:w16", "espn", "", "failed")
+
+
+def test_an_undecided_answer_clears_an_earlier_outage(store, feeds):
+    feeds.kickoffs = _http_error(503)
+    check(store, [], _utc(2026, 12, 23))
+    feeds.kickoffs = {15: [], 16: []}
+
+    check(store, [], _utc(2026, 12, 23, 1))
+
+    assert _feed_problems(store) == []
+
+
+def test_a_miss_that_cannot_be_noted_does_not_stop_the_check(store, feeds, monkeypatch, caplog):
+    second = KICKOFF + 30 * MINUTE
+    feeds.kickoffs = {15: [], 16: [KICKOFF, second]}
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "note", locked)
+
+    jobs = check(store, [], KICKOFF + MINUTE)
+
+    assert {job.slot.name for job in jobs} == {"weekly:2026:w16:2026-12-27T18:30Z"}
+    assert "OperationalError" in caplog.text
 
 
 def test_restart_mid_window_resumes_without_duplicates(path, feeds):

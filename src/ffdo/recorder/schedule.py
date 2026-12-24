@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 _DAY = timedelta(days=1)
 _WEEKS = range(1, 19)
-_FRIDAY = 4
+_TUESDAY, _FRIDAY = 1, 4
 _WEEK_ONE_LEAD = 8  # days before the season in which week 1 already applies
 
 
@@ -41,18 +41,45 @@ def _season_start(state: dict) -> date | None:
         return None
 
 
-def _days_until(start: date, now: datetime) -> int:
-    return (start - recording_day(now)).days
+def _calendar_start(state: dict) -> date | None:
+    """This season's start date, or None if the state doesn't have it."""
+    start = _season_start(state)
+    return start if start is not None and start.year == state.get("season") else None
+
+
+def _is_near_season(start: date, at: datetime) -> bool:
+    return (start - recording_day(at)).days <= _WEEK_ONE_LEAD
+
+
+def _week_opens(day: date) -> datetime:
+    """The Tuesday 08:00 on or before `day`, which is when a new NFL week begins."""
+    return _at(day - (day.weekday() - _TUESDAY) % 7 * _DAY, 8)
 
 
 def current_week(now: datetime, state: dict) -> int | None:
-    """The regular-season week, or None outside the regular season."""
-    if state.get("season_type") == "regular":
-        return state["week"] if state["week"] in _WEEKS else None
-    start = _season_start(state)
-    if start is not None and 0 <= _days_until(start, now) <= _WEEK_ONE_LEAD:
-        return 1
-    return None
+    """The regular-season week, or None outside the regular season.
+
+    It comes from the calendar when the start date is known, because the live
+    week can be late or, during an outage, old.
+    """
+    start = _calendar_start(state)
+    if start is not None:
+        week = (now - _week_opens(start)) // (7 * _DAY) + 1
+        if week < 1 and _is_near_season(start, now):
+            return 1
+    else:
+        week = state.get("week") if state.get("season_type") == "regular" else None
+    return week if week in _WEEKS else None
+
+
+def week_friday(now: datetime, state: dict, week: int) -> datetime:
+    """Friday 17:00 of `week`, which must be the current one if there is no start date."""
+    start = _calendar_start(state)
+    if start is None:
+        opens = _week_opens((now - timedelta(hours=8)).date())
+    else:
+        opens = _week_opens(start) + (week - 1) * 7 * _DAY
+    return opens + timedelta(days=3, hours=9)
 
 
 def slots(now: datetime, state: dict, kickoffs: dict[int, list[datetime]]) -> list[Slot]:
@@ -95,13 +122,12 @@ def _weekly_slots(season: int, week: int, kickoffs: list[datetime]) -> list[Slot
 
 
 def _evening_slots(now: datetime, state: dict, week: int) -> list[Slot]:
-    start = _season_start(state)
+    start = _calendar_start(state)
     found = []
     for back in range(6, -1, -1):
         day = now.date() - back * _DAY
         slot = Slot("evening", f"evening:{day}", _at(day, 2), _at(day, 11), state["season"], week)
-        # An evening that closed before the season was never due, so it is not a miss.
-        early = start is not None and _days_until(start, slot.opens) > _WEEK_ONE_LEAD
-        if not (early and slot.closes <= now):
+        # Evenings before the season were never due, so they are not misses.
+        if start is None or _is_near_season(start, slot.opens):
             found.append(slot)
     return found

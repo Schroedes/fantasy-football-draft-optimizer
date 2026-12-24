@@ -110,6 +110,16 @@ def test_missed_is_not_downgraded_to_failed(store):
     assert (problem.status, problem.detail) == ("missed", "window closed")
 
 
+def test_clear_problem_removes_only_that_one(store):
+    store.note("kickoffs", "a", "espn", "", "failed", "x")
+    store.note("kickoffs", "a", "espn", "L1", "failed", "x")
+
+    store.clear_problem("kickoffs", "a", "espn")
+    store.clear_problem("kickoffs", "never noted", "espn")
+
+    assert [p.league_key for p in store.problems()] == ["L1"]
+
+
 def test_problems_are_newest_first(store):
     store.note("adp", "old", "espn", "", "failed", "x", at=T0)
     store.note("adp", "new", "espn", "", "failed", "x", at=T0 + timedelta(hours=1))

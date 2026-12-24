@@ -15,14 +15,14 @@ from typing import Any
 
 from ffdo.domain.models import TrackedLeague
 from ffdo.recorder import sources
-from ffdo.recorder.schedule import Slot, current_week, recording_day, slots
+from ffdo.recorder.schedule import Slot, current_week, recording_day, slots, week_friday
 from ffdo.recorder.store import RecordingStore
 
 # (league_key, page) pairs in; for each, the page's body or the exception it caused.
 Advise = Callable[[list[tuple[str, str]]], dict[tuple[str, str], Any]]
 
 _FRESH = timedelta(hours=1)
-_STATE_USABLE = timedelta(days=3)
+_NEAR_KICKOFF = timedelta(minutes=5)
 _PROJECTION_SOURCES = ("sleeper", "espn")
 _APP = "app"
 
@@ -48,32 +48,69 @@ def _describe(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _quietly(change: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """Update the list of problems. Failing to must not cost a recording."""
+    try:
+        change(*args, **kwargs)
+    except sqlite3.Error as exc:
+        _log.warning("Could not update the problem %s: %s", args[:4], _describe(exc))
+
+
 # -- what is due ------------------------------------------------------------
 
 def _cached(store: RecordingStore, key: str, fetch: Callable[[], Any], now: datetime,
-            usable: timedelta = timedelta.max) -> Any:
-    """`fetch()` at most hourly, or the last copy if it fails, or None without a usable one."""
+            fresh: timedelta = _FRESH) -> tuple[Any, str | None]:
+    """`fetch()`, or the saved copy while it is fresh or when fetching fails.
+
+    Also returns why fetching failed, if it did. The value is None when there
+    has never been a copy.
+    """
     value, at = store.cache_get(key) or (None, None)
-    if at is not None and now - at <= _FRESH:
-        return value
+    if at is not None and now - at < fresh:
+        return value, None
     try:
-        fetched = fetch()
+        value = fetch()
     except Exception as exc:
-        _log.warning("Could not refresh %s: %s", key, _describe(exc))
-        return value if at is not None and now - at < usable else None
-    store.cache_put(key, fetched, at=now)
-    return fetched
+        error = _describe(exc)
+        _log.warning("Could not refresh %s: %s", key, error)
+        return value, error
+    store.cache_put(key, value, at=now)
+    return value, None
 
 
-def _kickoffs(store: RecordingStore, season: int, week: int, now: datetime) -> list[datetime]:
+def _state(store: RecordingStore, now: datetime) -> dict:
+    state, error = _cached(store, "nfl_state", sources.nfl_state, now)
+    problem = ("nfl_state", "nfl_state", "sleeper", "")
+    if state:
+        _quietly(store.clear_problem, *problem)
+        return state
+    _quietly(store.note, *problem, "failed", error or "no state", at=now)
+    return {}
+
+
+def _kickoffs(store: RecordingStore, state: dict, week: int, now: datetime) -> list[datetime]:
+    season = state["season"]
+    key = f"kickoffs:{season}:{week}"
+    known, _ = store.cache_get(key) or ([], None)
+    away = [datetime.fromisoformat(time) - now for time in known]
+    if not known:
+        fresh = timedelta(0)
+    elif any(-_NEAR_KICKOFF <= wait <= timedelta(hours=1) + _NEAR_KICKOFF for wait in away):
+        fresh = _NEAR_KICKOFF  # a game can still move just before its window
+    else:
+        fresh = _FRESH
+
     def fetch() -> list[str]:
-        times = sources.kickoffs(season, week)
-        if not times:  # must not replace times that are already known
-            raise sources.EmptySourceError("scoreboard: no kickoff times")
-        return [time.isoformat() for time in times]
+        # An empty answer must not replace times that are already known.
+        return [time.isoformat() for time in sources.kickoffs(season, week)] or known
 
-    return [datetime.fromisoformat(time)
-            for time in _cached(store, f"kickoffs:{season}:{week}", fetch, now) or []]
+    times, error = _cached(store, key, fetch, now, fresh)
+    problem = ("kickoffs", f"kickoffs:{season}:w{week:02d}", "espn", "")
+    if times or (error is None and now < week_friday(now, state, week)):
+        _quietly(store.clear_problem, *problem)
+    elif week == current_week(now, state):
+        _quietly(store.note, *problem, "failed", error or "no kickoff times yet", at=now)
+    return [datetime.fromisoformat(time) for time in times or []]
 
 
 def _slot_jobs(slot: Slot, leagues: Sequence[TrackedLeague]) -> list[Job]:
@@ -97,10 +134,10 @@ def _retry_after(slot: Slot) -> timedelta:
 
 def check(store: RecordingStore, leagues: Sequence[TrackedLeague], now: datetime) -> list[Job]:
     """The jobs to run now. Also notes as "missed" what can no longer be recorded."""
-    state = _cached(store, "nfl_state", sources.nfl_state, now, _STATE_USABLE) or {}
+    state = _state(store, now)
     week = current_week(now, state)
     weeks = [] if week is None else range(max(1, week - 1), week + 1)
-    kickoffs = {number: _kickoffs(store, state["season"], number, now) for number in weeks}
+    kickoffs = {number: _kickoffs(store, state, number, now) for number in weeks}
 
     started_at = store.started_at
     tracked_at = {league.league_key: datetime.fromisoformat(league.tracked_at)
@@ -123,7 +160,7 @@ def check(store: RecordingStore, leagues: Sequence[TrackedLeague], now: datetime
                     due.append(job)
             elif (slot.opens >= max(started_at, tracked_at.get(job.league_key, started_at))
                   and (problem is None or problem.status != "missed")):
-                store.note(*key, "missed", "window closed", at=now)
+                _quietly(store.note, *key, "missed", "window closed", at=now)
     return due
 
 
@@ -154,10 +191,7 @@ def _record(store: RecordingStore, job: Job, fetch: Callable[[], Any],
         return store.save(*key, payload, season=job.slot.season, week=job.slot.week,
                           league_key=job.league_key, captured_at=captured_at)
     except Exception as exc:
-        try:
-            store.note(*key, job.league_key, "failed", _describe(exc), at=now())
-        except sqlite3.Error as note_exc:
-            _log.warning("Could not note that %s failed: %s", key, _describe(note_exc))
+        _quietly(store.note, *key, job.league_key, "failed", _describe(exc), at=now())
         return False
 
 
