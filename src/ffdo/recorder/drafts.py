@@ -1,0 +1,235 @@
+"""Records drafts: the board's advice, the final picks and an auction's high bids.
+
+The boards and bids are only there while a draft is on, but the final picks stay
+available, so they are fetched afterwards, even for a league the user has removed.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from ffdo.domain.models import ProviderCredential, TrackedLeague
+from ffdo.ingest.draft import _as_int
+from ffdo.ingest.espn.client import BASE, EspnClient
+from ffdo.recorder import sources
+from ffdo.recorder.runner import _describe, _quietly
+from ffdo.recorder.store import RecordingStore
+
+_BOARD = "draft_board"
+_PICKS = "draft_picks"
+_RETRY_AFTER = timedelta(minutes=30)
+_GIVE_UP_AFTER = timedelta(days=14)
+_WARN_EVERY = 60.0  # seconds
+
+_log = logging.getLogger(__name__)
+
+
+class MissingCredentialError(RuntimeError):
+    """An ESPN draft can't be read without the user's ESPN login."""
+
+
+# -- boards -----------------------------------------------------------------
+
+def is_complete(body: dict) -> bool:
+    return body.get("draft_status") == "complete"
+
+
+def save_board(store: RecordingStore, league: TrackedLeague, body: dict, now: datetime) -> bool:
+    """Save the first board shown at each number of picks made."""
+    if "format" not in body or is_complete(body):
+        return False
+    # The rosters and history name teams, and the final picks hold the same facts.
+    payload = {key: value for key, value in body.items() if key not in ("rosters", "history")}
+    payload["players"] = [player for player in body["players"] if not player["drafted"]]
+    return store.save(_BOARD, f"{league.draft_id}:{body['picks_made']}", "app", payload,
+                      season=league.season, league_key=league.league_key, captured_at=now)
+
+
+# -- final picks ------------------------------------------------------------
+
+def _source(league_key: str) -> str:
+    """Mock drafts have a provider of their own but come from Sleeper."""
+    return "espn" if league_key.startswith("espn:") else "sleeper"
+
+
+def _sleeper_result(draft_id: str) -> dict | None:
+    """The finished draft, or None while it is still going."""
+    draft = sources.draft(draft_id)
+    if draft.get("status") != "complete":
+        return None
+    kept = ("type", "status", "season", "start_time", "last_picked", "settings",
+            "slot_to_roster_id")
+    return {
+        "draft": {key: draft.get(key) for key in kept}
+        | {"scoring_type": (draft.get("metadata") or {}).get("scoring_type")},
+        "picks": [
+            {key: pick.get(key) for key in
+             ("pick_no", "round", "draft_slot", "roster_id", "player_id", "is_keeper")}
+            | {"amount": _as_int((pick.get("metadata") or {}).get("amount"))}
+            for pick in sources.draft_picks(draft_id)
+        ],
+    }
+
+
+def _espn_result(league_key: str, credential: ProviderCredential | None) -> dict | None:
+    """The finished draft, or None while it is still going."""
+    if credential is None or not (credential.espn_s2 and credential.swid):
+        raise MissingCredentialError
+    _, league_id, season = league_key.split(":")
+    client = EspnClient(credential.espn_s2, credential.swid)
+    try:
+        raw = client.get_json(f"{BASE}/seasons/{season}/segments/0/leagues/{league_id}"
+                              "?view=mSettings&view=mDraftDetail")
+    finally:
+        client.close()
+    detail = raw["draftDetail"]
+    if not detail.get("drafted"):
+        return None
+    return {"picks": [
+        {"pick_no": pick.get("overallPickNumber"), "round": pick.get("roundId"),
+         "roster_id": pick.get("teamId"), "espn_player_id": pick["playerId"],
+         "amount": _as_int(pick.get("bidAmount")), "is_keeper": pick.get("keeper")}
+        for pick in detail.get("picks") or []
+        # -1 marks a pick nobody made. A team defense's ID is negative too.
+        if pick.get("playerId") not in (None, -1)
+    ]}
+
+
+def finish_draft(store: RecordingStore, league_key: str, draft_id: str, season: int,
+                 now: datetime, *,
+                 espn_credential: Callable[[], ProviderCredential | None]) -> bool:
+    """Save the final picks if the draft is over. A failure is noted, not raised."""
+    source = _source(league_key)
+    key = (_PICKS, draft_id, source, league_key)
+    try:
+        if store.has(*key):
+            return False
+        if source == "espn":
+            result = _espn_result(league_key, espn_credential())
+        else:
+            result = _sleeper_result(draft_id)
+        if result is None:
+            _quietly(store.clear_problem, *key)  # an earlier failure has passed
+            return False
+        if not result["picks"]:
+            # Saving it would be final, and the picks may only be late.
+            raise sources.EmptySourceError("a finished draft without picks")
+        return store.save(_PICKS, draft_id, source, result, season=season,
+                          league_key=league_key, captured_at=now)
+    except Exception as exc:
+        _quietly(store.note, *key, "failed", _describe(exc), at=now)
+        return False
+
+
+def finish_drafts(store: RecordingStore, now: datetime, *,
+                  espn_credential: Callable[[], ProviderCredential | None]) -> None:
+    """Look for the final picks of every draft whose board was recorded.
+
+    This goes by the recordings alone, because the user may have removed the league.
+    """
+    first_board, saved = {}, set()
+    for row in store.index():  # newest first, so the first board is the last to be set
+        if row.kind == _BOARD:
+            draft_id = row.slot.rpartition(":")[0]
+            first_board[row.league_key, draft_id] = datetime.fromisoformat(row.captured_at)
+        elif row.kind == _PICKS:
+            saved.add((row.league_key, row.slot))
+
+    for (league_key, draft_id), started in first_board.items():
+        if (league_key, draft_id) in saved:
+            continue
+        key = (_PICKS, draft_id, _source(league_key), league_key)
+        problem = store.problem(*key)
+        if problem is not None and problem.status == "missed":
+            continue
+        if now - started > _GIVE_UP_AFTER:
+            _quietly(store.note, *key, "missed", "no final picks within 14 days", at=now)
+        elif problem is None or (
+                now - datetime.fromisoformat(problem.updated_at) >= _RETRY_AFTER):
+            season = int(league_key.rpartition(":")[2])
+            finish_draft(store, league_key, draft_id, season, now,
+                         espn_credential=espn_credential)
+
+
+# -- auction bids -----------------------------------------------------------
+
+def _slots(value: Any) -> list[int]:
+    """Slot numbers from a list or a comma-separated string, without any odd entries."""
+    entries = value if isinstance(value, list) else str(value or "").split(",")
+    return [slot for slot in map(_as_int, entries) if slot is not None]
+
+
+def _bid(metadata: dict) -> dict:
+    """The bid in a draft's metadata, as `RecordingStore.add_bid` takes it."""
+    player_id = metadata.get("nominated_player_id")
+    return {
+        "player_id": str(player_id) if player_id else None,
+        "amount": _as_int(metadata.get("highest_offer")),
+        "offering_slot": _as_int(metadata.get("offering_slot")),
+        "nominating_slot": _as_int(metadata.get("nominating_slot")),
+        "passed_slots": _slots(metadata.get("passed_slots")),
+    }
+
+
+class BidWatcher:
+    """Follows one Sleeper auction while someone has its board open."""
+
+    def __init__(self, store: RecordingStore, draft_id: str, *, interval: float = 1.0,
+                 idle_seconds: float = 120.0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._store = store
+        self._draft_id = draft_id
+        self._interval = interval
+        self._idle_seconds = idle_seconds
+        self._clock = clock
+        self._touched = clock()
+        self._last: dict | None = None
+        self._warned: float | None = None
+
+    def touch(self) -> None:
+        """The board was polled again, so keep watching."""
+        self._touched = self._clock()
+
+    def poll_once(self) -> bool:
+        """Record the high bid if it changed.
+
+        False when the draft is complete or the board has gone quiet. A failure
+        is neither: the next poll tries again.
+        """
+        if self._clock() - self._touched >= self._idle_seconds:
+            return False
+        try:
+            draft = sources.draft(self._draft_id)
+            self._record(_bid(draft.get("metadata") or {}))
+        except Exception as exc:
+            self._warn(exc)
+            return True
+        return draft.get("status") != "complete"
+
+    def run(self, stop: threading.Event) -> None:
+        while not stop.is_set() and self.poll_once():
+            stop.wait(self._interval)
+
+    def _record(self, bid: dict) -> None:
+        if self._last is None:
+            # A watch that is resumed must not store the standing bid twice.
+            stored = self._store.bids(self._draft_id)
+            self._last = {key: stored[-1][key] for key in bid} if stored else {}
+        if bid == self._last:
+            return
+        if bid["player_id"] is not None:
+            self._store.add_bid(self._draft_id, **bid, seen_at=datetime.now(timezone.utc))
+        self._last = bid
+
+    def _warn(self, exc: Exception) -> None:
+        """Log a failure, at most once a minute however long it lasts."""
+        now = self._clock()
+        if self._warned is None or now - self._warned >= _WARN_EVERY:
+            self._warned = now
+            _log.warning("Could not follow the bids of draft %s: %s",
+                         self._draft_id, _describe(exc))
