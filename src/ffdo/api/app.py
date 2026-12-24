@@ -44,6 +44,12 @@ _LINEUP_LEDGER = LineupLedger(Path("data") / "ffdo.db")
 _TRADE_LEDGER = TradeLedger(Path("data") / "ffdo.db")
 _WAIVER_LEDGER = WaiverLedger(Path("data") / "ffdo.db")
 _DRAFT_PICK_LEDGER = DraftPickLedger(Path("data") / "ffdo.db")
+
+# What fetching and parsing an optional feed raises when the provider is down
+# or answers with something other than the expected JSON.
+_FEED_ERRORS = (httpx.HTTPError, RuntimeError, ValueError, KeyError,
+                TypeError, AttributeError)
+
 # In-memory only, per draft_id -- the last known live simulate_survival()
 # estimate for each player while they were still available. A player who
 # gets drafted between two polls drops out of the NEXT poll's `survival`
@@ -432,8 +438,7 @@ def create_app() -> FastAPI:
                 projected = espn_weekly_mod.parse(
                     espn_weekly_mod.fetch(nfl.season, nfl.week), nfl.season, nfl.week,
                     espn_id_index=espn_id_index, profiles=profiles)
-            except (httpx.HTTPError, RuntimeError, ValueError, KeyError,
-                    TypeError, AttributeError) as exc:
+            except _FEED_ERRORS as exc:
                 log.warning("weekly projections: ESPN failed for week %s (%s)",
                             nfl.week, exc)
                 return {}
@@ -482,15 +487,16 @@ def create_app() -> FastAPI:
             (season, through_week), _TTLCache(ttl_seconds=3600))
 
     def _unless_recently_failed(key: tuple, load: Callable[[], Any], warning: str) -> Any:
-        """`load()`, or `None` if the provider can't be reached. A failure is
-        logged and remembered for 15 minutes, during which `load` isn't
-        called: the retry backoff would otherwise slow every page load."""
+        """`load()`, or `None` if the provider is down or its answer is
+        malformed. A failure is logged and remembered for 15 minutes, during
+        which `load` isn't called: the retry backoff would otherwise slow every
+        page load."""
         failed = stats_failure_caches.setdefault(key, _TTLCache(ttl_seconds=900))
         if failed.is_fresh():
             return None
         try:
             return load()
-        except (httpx.HTTPError, RuntimeError) as exc:
+        except _FEED_ERRORS as exc:
             logging.getLogger("ffdo.api").warning("%s (%s)", warning, exc)
             failed.get(lambda: True)
             return None

@@ -2,6 +2,7 @@
 arguments for every screen."""
 
 import copy
+import json
 import logging
 
 import pytest
@@ -154,12 +155,14 @@ _PAST_SEASONS = [f"{V1}/stats/nfl/regular/{season}" for season in range(2021, 20
 class _DynastyClient(_FakeClient):
     """Serves past seasons' stats, plus `weekly` as this season's stats for
     every week. Like the real client it can't be used once closed. `failing`
-    is a URL fragment that acts as an outage."""
+    is a URL fragment that acts as an outage. `broken` maps URL fragments to a
+    bad answer: a body to return, or an error to raise. `resp` replaces the
+    league's responses."""
 
-    def __init__(self, calls, failing=None, weekly=None):
-        super().__init__(_base_resp())
+    def __init__(self, calls, failing=None, weekly=None, broken=None, resp=None):
+        super().__init__(resp or _base_resp())
         self._calls, self._failing, self._closed = calls, failing, False
-        self._weekly = weekly or {}
+        self._weekly, self._broken = weekly or {}, broken or {}
 
     def get_json(self, url, *a, **k):
         if self._closed:
@@ -167,6 +170,11 @@ class _DynastyClient(_FakeClient):
         self._calls.append(url)
         if self._failing and self._failing in url:
             raise RuntimeError("GET ... failed after 4 attempts")
+        for fragment, answer in self._broken.items():
+            if fragment in url:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
         if "/stats/nfl/regular/2026/" in url:
             return self._weekly
         if "/stats/nfl/regular/" in url:
@@ -178,7 +186,7 @@ class _DynastyClient(_FakeClient):
 
 
 def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None, weekly=None,
-                  espn_league=_ESPN_TRADE_LEAGUE_RAW):
+                  espn_league=_ESPN_TRADE_LEAGUE_RAW, broken=None, resp=None):
     """A dynasty league on `provider`. Returns its base URL and the list
     that collects every Sleeper URL requested."""
     store = LeagueStore(tmp_path / "ffdo.db")
@@ -186,7 +194,7 @@ def _seed_dynasty(monkeypatch, tmp_path, provider, *, failing=None, weekly=None,
     monkeypatch.setattr(app_mod, "_TRADE_LEDGER", TradeLedger(tmp_path / "ffdo.db"))
     calls: list[str] = []
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient",
-                        lambda *a, **k: _DynastyClient(calls, failing, weekly))
+                        lambda *a, **k: _DynastyClient(calls, failing, weekly, broken, resp))
     if provider == "sleeper":
         store.upsert(_tracked(fmt="dynasty"))
         return "/api/leagues/sleeper:L1:2026", calls
@@ -375,9 +383,6 @@ def test_trade_ledger_banks_the_leagues_own_points(monkeypatch, tmp_path):
 
 
 def test_a_productive_free_agent_is_worth_more_than_an_idle_one(monkeypatch, tmp_path):
-    base, _calls = _seed_dynasty(
-        monkeypatch, tmp_path, "sleeper",
-        weekly={"p_hot": {"rec": 8.0, "rec_yd": 150.0}})
     free_agent = {"first_name": "Free", "position": "WR", "team": "EEE",
                   "age": 24, "years_exp": 2, "active": True}
     players = {**_PLAYERS, "p_hot": {**free_agent, "last_name": "Hot"},
@@ -386,7 +391,9 @@ def test_a_productive_free_agent_is_worth_more_than_an_idle_one(monkeypatch, tmp
         {"player_id": pid, "last_modified": _PROJ[0]["last_modified"],
          "stats": {"rec": 90.0, "rec_yd": 1200.0}} for pid in ("p_hot", "p_idle")]
     resp = {**_base_resp(), f"{V1}/players/nfl": players, "/projections/": projections}
-    monkeypatch.setattr("tests.api.test_player_values._base_resp", lambda: resp)
+    base, _calls = _seed_dynasty(
+        monkeypatch, tmp_path, "sleeper",
+        weekly={"p_hot": {"rec": 8.0, "rec_yd": 150.0}}, resp=resp)
     captured = []
     real_recommend_adds = waiver_value.recommend_adds
 
@@ -443,6 +450,30 @@ def test_a_stats_outage_is_remembered_for_15_minutes(
 
     clock[0] = 901.0
     assert sorted(_load_page()[0]) == ["2021", "2026/1"]
+
+
+_NOT_JSON = json.JSONDecodeError("Expecting value", "<html>", 0)
+
+
+@pytest.mark.parametrize("broken", [
+    {"/stats/nfl/regular/2026/3": None},
+    {"/stats/nfl/regular/2026/3": []},
+    {"/stats/nfl/regular/2026/1": _NOT_JSON},
+    {"/stats/nfl/regular/2023": None},
+    {"/stats/nfl/regular/2023": _NOT_JSON},
+], ids=["null week", "list week", "non-JSON week", "null season", "non-JSON season"])
+def test_a_malformed_stats_response_is_treated_as_an_outage(
+        monkeypatch, tmp_path, caplog, broken):
+    base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", broken=broken)
+    client = TestClient(create_app())
+
+    with caplog.at_level(logging.WARNING, logger="ffdo.api"):
+        assert client.get(f"{base}/season").status_code == 200
+        calls.clear()
+        assert client.get(f"{base}/season").status_code == 200
+
+    assert not any("/stats/nfl/regular/" in c for c in calls)
+    assert len([r for r in caplog.records if "stats" in r.getMessage()]) == 1
 
 
 def test_weekly_stats_count_again_after_an_outage(monkeypatch, tmp_path):
