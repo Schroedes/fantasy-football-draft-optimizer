@@ -389,12 +389,25 @@ def test_a_watcher_that_ended_is_replaced(served, watchers):
     assert [(w.draft_id, w.touches) for w in watchers] == [("D1", 0), ("D1", 0)]
 
 
-def test_snake_and_espn_boards_start_none(served, watchers):
-    for league_key in (SNAKE, ESPN, DONE):
+def test_snake_and_espn_boards_start_none(served, pages, watchers):
+    for league_key, draft_type in ((SNAKE, "snake"), (ESPN, "auction"), (DONE, "auction")):
+        pages.board["format"] = draft_type
         for page in ("board", "board/live"):
             served.get(league_key, page)
 
     assert watchers == []
+
+
+def test_the_board_knows_the_draft_type_better_than_the_stored_league(
+        served, pages, watchers):
+    # The stored type is from when the league was tracked, and drafts get switched.
+    served.get(SNAKE, "board")
+    served.get(SNAKE, "board/live")
+    assert [(w.draft_id, w.touches) for w in watchers] == [("D3", 1)]
+
+    pages.board["format"] = "snake"
+    served.get(SLEEPER, "board")
+    assert len(watchers) == 1
 
 
 def test_a_board_that_just_completed_starts_none(served, pages, watchers, monkeypatch):
@@ -490,6 +503,35 @@ def test_a_full_queue_drops_pages_without_waiting(served, monkeypatch, caplog):
     release.set()
     served.recorder.drain()
     assert len(handled) == 101
+
+
+def test_the_queue_also_has_a_limit_in_bytes(idle, monkeypatch, caplog):
+    monkeypatch.setattr(web, "_MAX_QUEUED", 10)
+    for body in (b"123456", b"12345", b"1234"):
+        idle.recorder.observe(SLEEPER, "board", body)
+
+    assert len(caplog.records) == 1
+    queued = idle.recorder._queue
+    assert [queued.get()[2], queued.get()[2]] == [b"123456", b"1234"]
+
+    idle.recorder.observe(SLEEPER, "board", b"1234567890")  # there is room again
+    assert len(caplog.records) == 1
+
+
+def test_a_lasting_failure_is_logged_once_a_minute(served, caplog, monkeypatch, watchers):
+    served.recorder.store = BrokenStore()
+
+    def logged():
+        return [r.getMessage() for r in caplog.records if r.name == "ffdo.recorder.web"]
+
+    for _ in range(3):
+        served.get(SLEEPER, "board")
+    first = logged()
+    assert len(first) == len(set(first)) == 2  # the board and the snapshot
+
+    monkeypatch.setattr(web, "_WARN_EVERY", 0)
+    served.get(SLEEPER, "board")
+    assert logged() == first * 2
 
 
 # -- the loop ---------------------------------------------------------------
@@ -642,6 +684,68 @@ def test_page_lists_saved_and_missed_and_escapes(idle, clock):
     assert '<link rel="stylesheet" href="/app.css">' in page
 
 
+def test_page_names_occasions_and_leagues_in_plain_words(idle):
+    store = idle.recorder.store
+    for kind, slot, league_key in (
+        ("weekly_projections", "weekly:2026:w16:fri", ""),
+        ("lineup", "weekly:2026:w16:2026-12-27T18:00Z", SLEEPER),
+        ("waivers", "evening:2026-12-23", "espn:gone:2025"),
+        ("season_projections", "season:2026-08-20", ""),
+        ("season_projections", "draft:D1:2026-08-25", ""),
+        ("draft_board", "D2:12", "sleeper-mock:gone:2026"),
+        ("draft_board", "D1:1", SLEEPER),
+        ("lineup_seen", "2026-08-25T01:00:00.000002+00:00", SLEEPER),
+        ("draft_picks", "D987", SLEEPER),
+        ("weekly_projections", "weekly:2026:wx:fri", ""),
+        ("waivers", "evening:2026-99-99", "odd-key"),
+    ):
+        store.save(kind, slot, "app", {}, league_key=league_key)
+    store.note("kickoffs", "kickoffs:2026:w07", "espn", "", "failed", "no kickoff times yet")
+
+    page = idle.client.get("/recordings").text
+
+    for words in ("Week 16, Friday", "Week 16, before the Dec 27 18:00 UTC games", "Dec 23",
+                  "Aug 20", "Draft day, Aug 25", "after 12 picks", "after 1 pick ", "Week 7",
+                  "Test League", "ESPN 2025", "Sleeper mock draft 2026",
+                  "weekly:2026:wx:fri", "evening:2026-99-99", "odd-key"):
+        assert words in page
+    for raw in ("w16", "season:", "draft:", "D2:12", "D987", "2026-08-25T", "kickoffs:", SLEEPER):
+        assert raw not in page
+
+
+@pytest.mark.parametrize("source, status, detail, words", [
+    ("espn", "failed", "MissingCredentialError", "Connect ESPN again in the app"),
+    ("espn", "failed", "HTTPStatusError 502", "ESPN answered with an error (502)"),
+    ("sleeper", "failed", "RuntimeError 503", "Sleeper answered with an error (503)"),
+    ("app", "failed", "HTTPStatusError 500", "This app answered with an error (500)"),
+    ("espn", "failed", "ReadTimeout", "ESPN did not answer in time"),
+    # What is left of any connection failure once the retries are used up.
+    ("sleeper", "failed", "RuntimeError", "Sleeper could not be reached"),
+    ("sleeper", "failed", "EmptySourceError", "Sleeper had nothing to give yet"),
+    ("espn", "failed", "no kickoff times yet", "ESPN had nothing to give yet"),
+    ("app", "missed", "window closed", "The time to save it passed"),
+    ("espn", "missed", "no final picks within 120 days", "The time to save it passed"),
+    ("app", "failed", "KeyError", "Something went wrong (KeyError)"),
+])
+def test_page_gives_the_reason_as_a_sentence(idle, source, status, detail, words):
+    idle.recorder.store.note("waivers", "evening:2026-12-23", source, "", status, detail)
+
+    page = idle.client.get("/recordings").text
+
+    assert words in page
+    assert detail in words or detail not in page
+
+
+def test_page_works_without_the_league_store(leagues, pages):
+    recorder = install(app := _fake_app(pages), _fail)
+    recorder.store.save("waivers", "evening:2026-12-23", "app", {}, league_key=SLEEPER)
+
+    page = TestClient(app).get("/recordings")
+
+    assert page.status_code == 200
+    assert "Sleeper 2026" in page.text
+
+
 def test_page_with_no_file(idle):
     page = idle.client.get("/recordings")
 
@@ -716,6 +820,13 @@ def test_export_cleans_up_when_the_client_leaves_or_building_fails(
     with pytest.raises(RuntimeError):
         idle.client.get("/api/recordings/export")
     assert list(temp_folder.iterdir()) == []
+
+
+def test_installing_twice_keeps_the_first_recorder(leagues, pages):
+    with Served(leagues, pages) as served:
+        assert install(served.app, lambda: leagues) is served.recorder
+        assert len(_recorder_threads("recorder-loop")) == 1
+    assert len(served.app.user_middleware) == 1
 
 
 def test_real_app_accepts_the_hook():
