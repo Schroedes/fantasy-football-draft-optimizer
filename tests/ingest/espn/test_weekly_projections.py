@@ -26,8 +26,9 @@ def _profile(player_id, name, position):
 
 
 def _parse(raw, *, espn_id_index=None, profiles=None):
+    """Week 10's projections."""
     return weekly_projections.parse(
-        raw, 2026, 10, espn_id_index=espn_id_index or {}, profiles=profiles or {})
+        raw, 2026, espn_id_index=espn_id_index or {}, profiles=profiles or {}).get(10, {})
 
 
 def _transport(body, seen=None):
@@ -38,19 +39,22 @@ def _transport(body, seen=None):
     return httpx.MockTransport(handler)
 
 
-def test_fetch_asks_for_the_week_without_logging_in():
+def test_fetch_asks_for_every_weeks_projections_without_logging_in():
     seen = []
     players = weekly_projections.fetch(
-        2026, 10, transport=_transport(b'{"players": [{"player": {"id": 1}}]}', seen))
+        2026, transport=_transport(b'{"players": [{"player": {"id": 1}}]}', seen))
 
     assert players == [{"player": {"id": 1}}]
     (request,) = seen
     assert request.url.path.endswith("/seasons/2026/segments/0/leaguedefaults/3")
-    assert request.url.params["scoringPeriodId"] == "10"
     assert request.url.params["view"] == "kona_player_info"
     assert json.loads(request.headers["X-Fantasy-Filter"]) == {"players": {
         "filterSlotIds": {"value": [0, 2, 4, 6]}, "limit": 1500,
-        "sortPercOwned": {"sortPriority": 1, "sortAsc": False}}}
+        "sortPercOwned": {"sortPriority": 1, "sortAsc": False},
+        "filterStatsForExternalIds": {"value": [
+            *range(20261, 20270), *range(202610, 202619)]},
+        "filterStatsForSourceIds": {"value": [1]},
+        "filterRanksForScoringPeriodIds": {"value": [1]}}}
     assert request.headers["User-Agent"].startswith("Mozilla/5.0")
     assert "Cookie" not in request.headers
 
@@ -58,13 +62,13 @@ def test_fetch_asks_for_the_week_without_logging_in():
 @pytest.mark.parametrize("body", [b'{}', b'{"players": null}', b'[]'])
 def test_fetch_rejects_a_payload_without_a_players_list(body):
     with pytest.raises(RuntimeError):
-        weekly_projections.fetch(2026, 10, transport=_transport(body))
+        weekly_projections.fetch(2026, transport=_transport(body))
 
 
 def test_fetch_raises_on_an_error_status():
     transport = httpx.MockTransport(lambda request: httpx.Response(503))
     with pytest.raises(httpx.HTTPStatusError):
-        weekly_projections.fetch(2026, 10, transport=transport)
+        weekly_projections.fetch(2026, transport=transport)
 
 
 def test_fetch_gives_up_on_a_body_that_trickles_past_the_deadline():
@@ -77,7 +81,7 @@ def test_fetch_gives_up_on_a_body_that_trickles_past_the_deadline():
 
     with pytest.raises(httpx.TimeoutException):
         weekly_projections.fetch(
-            2026, 10, deadline_seconds=0.05, transport=_transport(trickle()))
+            2026, deadline_seconds=0.05, transport=_transport(trickle()))
 
 
 def test_fetch_gives_up_on_a_server_slow_to_answer():
@@ -89,9 +93,30 @@ def test_fetch_gives_up_on_a_server_slow_to_answer():
     started = time.monotonic()
     with pytest.raises(httpx.ReadTimeout):
         weekly_projections.fetch(
-            2026, 10, deadline_seconds=0.05, transport=httpx.MockTransport(handler))
+            2026, deadline_seconds=0.05, transport=httpx.MockTransport(handler))
 
     assert time.monotonic() - started < 0.3
+
+
+@pytest.mark.parametrize("breaks, attempts", [(1, 2), (5, 2)])
+def test_fetch_tries_once_more_when_the_connection_breaks_partway(breaks, attempts):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if len(seen) <= breaks:
+            raise httpx.RemoteProtocolError("peer closed connection")
+        return httpx.Response(200, content=b'{"players": []}')
+
+    def _fetch():
+        return weekly_projections.fetch(2026, transport=httpx.MockTransport(handler))
+
+    if breaks < attempts:
+        assert _fetch() == []
+    else:
+        with pytest.raises(httpx.RemoteProtocolError):
+            _fetch()
+    assert len(seen) == attempts
 
 
 def test_fetch_passes_on_the_requests_own_error():
@@ -101,12 +126,12 @@ def test_fetch_passes_on_the_requests_own_error():
         raise error
 
     with pytest.raises(httpx.ConnectError) as raised:
-        weekly_projections.fetch(2026, 10, transport=httpx.MockTransport(handler))
+        weekly_projections.fetch(2026, transport=httpx.MockTransport(handler))
 
     assert raised.value is error
 
 
-def test_parse_reads_only_this_weeks_projection_row():
+def test_parse_reads_only_this_seasons_weekly_projection_rows():
     raw = [_entry(9001, "W R", 3, [
         _row({"53": 90.0}, split=0, week=0),   # season projection
         _row({"53": 80.0}, source=0),          # actual
@@ -115,10 +140,11 @@ def test_parse_reads_only_this_weeks_projection_row():
         _row({"53": 6.5, "42": 80, "43": 0.5, "999": 3.0}),
     ])]
 
-    out = _parse(raw, espn_id_index={"p_wr": "9001"})
+    out = weekly_projections.parse(raw, 2026, espn_id_index={"p_wr": "9001"}, profiles={})
 
-    assert list(out) == ["p_wr"]
-    wr = out["p_wr"]
+    assert {week: list(players) for week, players in out.items()} == {9: ["p_wr"], 10: ["p_wr"]}
+    assert out[9]["p_wr"].stats == {"rec": 70.0}
+    wr = out[10]["p_wr"]
     assert (wr.player_id, wr.season, wr.week) == ("p_wr", 2026, 10)
     assert wr.stats == {"rec": 6.5, "rec_yd": 80.0, "rec_td": 0.5}
 

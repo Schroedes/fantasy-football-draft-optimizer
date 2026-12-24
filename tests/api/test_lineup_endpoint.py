@@ -543,7 +543,7 @@ def _espn_entry(name, position_id, stats):
 
 def _espn_weekly(monkeypatch, players):
     monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch",
-                        lambda season, week: players)
+                        lambda season: players)
 
 
 _OUTAGE = RuntimeError("GET ... failed after 4 attempts")
@@ -607,8 +607,8 @@ def test_lineup_averages_espns_projections_with_sleepers(monkeypatch, tmp_path):
 def test_lineup_uses_sleeper_alone_and_asks_espn_once_while_it_is_down(monkeypatch, tmp_path):
     calls = []
 
-    def _down(season, week):
-        calls.append((season, week))
+    def _down(season):
+        calls.append(season)
         raise httpx.ConnectError("ESPN is down")
 
     monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
@@ -623,7 +623,7 @@ def test_lineup_uses_sleeper_alone_and_asks_espn_once_while_it_is_down(monkeypat
     rb_row = next(d for d in first.json()["diff"] if d["slot_label"] == "RB")
     assert rb_row["current"]["value"] == 10.5
     assert first.json()["diff"] == second.json()["diff"]
-    assert calls == [(2026, 10), (2026, 9)]   # last week's, for `after_ruled_out`
+    assert calls == [2026]
 
 
 @pytest.mark.parametrize("answer", [
@@ -662,8 +662,8 @@ def test_lineup_502s_when_neither_source_has_projections(monkeypatch, tmp_path, 
 def test_lineup_asks_espn_once_while_both_sources_are_down(monkeypatch, tmp_path):
     calls = []
 
-    def _down(season, week):
-        calls.append((season, week))
+    def _down(season):
+        calls.append(season)
         raise httpx.ConnectError("ESPN is down")
 
     monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
@@ -675,7 +675,7 @@ def test_lineup_asks_espn_once_while_both_sources_are_down(monkeypatch, tmp_path
                 for _ in range(2)]
 
     assert statuses == [502, 502]
-    assert calls == [(2026, 10)]
+    assert calls == [2026]
 
 
 def test_lineup_warns_when_espn_answers_with_nothing_usable(monkeypatch, tmp_path, caplog):
@@ -686,7 +686,7 @@ def test_lineup_warns_when_espn_answers_with_nothing_usable(monkeypatch, tmp_pat
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
 
     assert res.status_code == 200
-    assert "ESPN had no usable projections for week 10" in caplog.text
+    assert "ESPN had no usable projections for 2026" in caplog.text
 
 
 # -- late scratches --
@@ -839,3 +839,15 @@ def test_a_starter_hurt_in_the_game_does_not_raise_his_backup(monkeypatch, tmp_p
     body = _star_out_page(monkeypatch, tmp_path, "lineup", team_started=True, star_yards=150)
     assert not any(player and player["raised_by"] for d in body["diff"]
                    for player in (d["current"], d["optimal"], d["benched"]))
+
+
+def test_lineup_warns_when_espn_has_other_weeks_but_not_this_one(monkeypatch, tmp_path, caplog):
+    _seed(monkeypatch, tmp_path, _tracked())
+    entry = _espn_entry("R B", 2, {"24": 90.0})
+    entry["player"]["stats"][0]["scoringPeriodId"] = 9
+    _espn_weekly(monkeypatch, [entry])
+
+    res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/lineup")
+
+    assert res.status_code == 200
+    assert "ESPN had no usable projections for week 10" in caplog.text

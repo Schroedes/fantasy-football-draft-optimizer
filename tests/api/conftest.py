@@ -66,7 +66,7 @@ def _no_live_practice_reports(monkeypatch):
 def _no_live_espn_projections(monkeypatch):
     """Same for ESPN's public weekly projections: "down" by default, which
     leaves Sleeper's numbers as they are."""
-    def _down(season, week):
+    def _down(season):
         raise httpx.ConnectError("network is off in tests")
     monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _down)
 
