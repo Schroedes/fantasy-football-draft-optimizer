@@ -298,6 +298,7 @@ def create_app() -> FastAPI:
         FAAB_BID_CURVE, PICK_VALUE_CURVE)
     from ffdo.domain.models import DraftPickAsset
     from ffdo.engine import auction, scoring, vor
+    from ffdo.engine import chopped as chopped_mod
     from ffdo.engine import pick_value as pick_value_mod
     from ffdo.engine import power_ranking as power_ranking_mod
     from ffdo.engine import roster_needs as roster_needs_mod
@@ -3064,6 +3065,118 @@ def create_app() -> FastAPI:
         return {
             "lineup": lineup_result, "trade": trade_result,
             "waiver": waiver_result, "draft": draft_result,
+        }
+
+    @app.get("/api/leagues/{league_key}/chopped")
+    def get_chopped(league_key: str) -> dict:
+        """Each surviving team's chance of being cut this week in a Sleeper
+        Chopped league, and whether you're hoarding FAAB. `risk` and
+        `projected` are null when there is no week to play for: before the
+        season, after it, or with one team left."""
+        lg = _load_league(league_key)
+        settings = lg.raw_settings or {}
+        if lg.provider != "sleeper" or settings.get("type") != chopped_mod.SLEEPER_LEAGUE_TYPE:
+            raise HTTPException(status_code=404, detail="Not a Chopped league")
+
+        log = logging.getLogger("ffdo.api")
+        budget = float(settings.get("waiver_budget") or 0) if settings.get("waiver_type") == 2 else 0.0
+        remaining: dict[int, float] | None = None
+        outlooks = []
+        sleeper = client_mod.SleeperClient()
+        try:
+            nfl = nfl_state_cache.get(lambda: nfl_state_mod.current_week(sleeper))
+            rosters = rosters_mod.fetch(sleeper, lg.provider_league_id)
+            alive = chopped_mod.survivors(rosters)
+
+            if nfl.season < lg.season or nfl.season_type == "pre" or nfl.week < 1:
+                status = "not_started"
+            elif nfl.season > lg.season or nfl.complete or len(alive) < 2:
+                status = "finished"
+            else:
+                status = "live"
+
+            if budget and status != "not_started":
+                through = nfl.week if nfl.season == lg.season else player_values_mod.season_weeks(lg.season)
+                try:
+                    claims = _waiver_claims_cache_for(lg.league_key, through).get(
+                        lambda: waivers_mod.fetch_waivers(
+                            sleeper, lg.provider_league_id, season=lg.season, through_week=through))
+                    remaining = waivers_mod.remaining_budget(claims, waiver_budget=budget)
+                except _FEED_ERRORS as exc:
+                    log.warning("chopped: waiver fetch failed for %s, FAAB omitted (%s)",
+                                lg.league_key, exc)
+
+            if status == "live":
+                profiles, espn_id_index = players_cache.get(lambda: _load_players(sleeper))
+                weekly_proj = _weekly_projections(
+                    sleeper, nfl, espn_id_index=espn_id_index, profiles=profiles)
+                try:
+                    games = _schedule_cache_for(nfl.season, nfl.week).get(
+                        lambda: schedule_mod.week_games(sleeper, nfl.season, nfl.week))
+                except (httpx.HTTPError, RuntimeError) as exc:
+                    log.warning("chopped: schedule fetch failed for %s week %s (%s) -- "
+                                "treating no game as started", lg.league_key, nfl.week, exc)
+                    games = []
+                live_points = matchups_mod.fetch(
+                    sleeper, lg.provider_league_id, nfl.week).live_points
+
+                all_teams = frozenset(p.team for p in profiles.values() if p.team)
+                bye_teams = schedule_mod.bye_teams(games, all_teams) if games else frozenset()
+                finished = schedule_mod.locked_teams(
+                    [g for g in games if g.get("status") == "complete"])
+                projected = {pid: scoring.score_stats(p.stats, lg.scoring_settings)
+                             for pid, p in weekly_proj.items()}
+                outlooks = [
+                    chopped_mod.team_outlook(
+                        r, lg, projected=projected, live_points=live_points, profiles=profiles,
+                        started_teams=schedule_mod.locked_teams(games),
+                        finished_teams=finished, bye_teams=bye_teams)
+                    for r in alive]
+        except (httpx.HTTPError, RuntimeError) as exc:
+            raise HTTPException(status_code=502, detail="Couldn't reach Sleeper, try again") from exc
+        finally:
+            sleeper.close()
+
+        risks = chopped_mod.cut_risks(outlooks)
+        percents = chopped_mod.whole_percents(risks)
+        expected = {o.roster_id: o.expected for o in outlooks}
+
+        def _left(roster_id: int) -> float | None:
+            return None if remaining is None else remaining.get(roster_id, budget)
+
+        teams = [
+            {
+                "roster_id": r.roster_id, "team_name": r.team_name,
+                "is_you": r.roster_id == lg.roster_id,
+                "risk": round(risks[r.roster_id], 4) if risks else None,
+                "risk_pct": percents.get(r.roster_id),
+                "projected": round(expected[r.roster_id], 1) if risks else None,
+                "faab_left": _left(r.roster_id),
+            }
+            for r in alive
+        ]
+        teams.sort(key=lambda t: (-(t["risk"] or 0.0), t["projected"] or 0.0, t["roster_id"]))
+
+        hoarding = None
+        if status == "live" and remaining is not None:
+            spent = {r.roster_id: budget - _left(r.roster_id) for r in alive}
+            if chopped_mod.hoards_faab(spent, lg.roster_id, nfl.week):
+                yours = spent[lg.roster_id]
+                hoarding = {
+                    "spent": yours, "budget": budget,
+                    "spent_more": sum(1 for s in spent.values() if s > yours),
+                    "others": len(spent) - 1,
+                }
+
+        return {
+            "nfl_week": {"season": nfl.season, "week": nfl.week},
+            "status": status,
+            "you": ("observer" if lg.roster_id is None
+                    else "in" if any(t["is_you"] for t in teams) else "cut"),
+            "teams": teams,
+            "cut_teams": [r.team_name for r in rosters if not r.player_ids],
+            "faab_budget": budget or None,
+            "hoarding": hoarding,
         }
 
     # Records the season to data/recordings.sqlite while a server runs the app.

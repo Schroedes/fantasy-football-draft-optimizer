@@ -44,6 +44,11 @@ construction (it won't suggest stockpiling QBs or TEs beyond what you can
 usefully start), with bid amounts fit from your own leagues' real
 historical waiver-claim outcomes.
 
+The **Chopped** tab (Sleeper Chopped leagues only) shows each surviving
+team's chance of having the week's lowest score and being cut, updated as
+games finish. From week 4 it also warns you if you're among the teams that
+have spent the least FAAB.
+
 The **Scorecard** tab shows how good FFDO's own recommendations have
 actually been -- weeks your lineup rec was followed and points left on the
 bench when it wasn't, how your trades have played out since, your FAAB
