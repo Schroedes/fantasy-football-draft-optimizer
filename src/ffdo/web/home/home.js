@@ -2,6 +2,8 @@
 // league, matching board.js/season.js's house style -- plain ES module
 // exporting mount(), module-level singleton state (only one home screen
 // is ever mounted at a time), direct DOM string-building, no framework.
+import { loadScratchStyle, renderScratches } from "../scratches/scratches.js";
+
 const LAST_LEAGUE_KEY = "ffdo:lastLeagueKey";
 const POLL_INTERVAL_MS = 60000;
 
@@ -24,6 +26,7 @@ export async function mount(container) {
   _c = container;
   _summaries = new Map();  // league_key -> {status: "loading"|"ok"|"error", data|error}
   clearInterval(_pollTimer);
+  loadScratchStyle();
 
   const res = await fetch("/api/leagues");
   _leagues = res.ok ? await res.json() : [];
@@ -58,12 +61,12 @@ async function loadOneSummary(leagueKey) {
     const res = await fetch(`/api/leagues/${encodeURIComponent(leagueKey)}/home-summary`);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      _summaries.set(leagueKey, { status: "error", error: body.detail || "Couldn't load this league" });
+      _summaries.set(leagueKey, { status: "error", data: prior && prior.data, error: body.detail || "Couldn't load this league" });
     } else {
       _summaries.set(leagueKey, { status: "ok", data: await res.json() });
     }
   } catch (e) {
-    _summaries.set(leagueKey, { status: "error", error: "Couldn't load this league" });
+    _summaries.set(leagueKey, { status: "error", data: prior && prior.data, error: "Couldn't load this league" });
   }
   render();
 }
@@ -83,8 +86,13 @@ function render() {
     </div>`;
   }
 
+  // From the last answer, so one failed refresh doesn't hide an alert.
+  const alerts = sorted.map(lg => renderScratches(
+    _summaries.get(lg.league_key)?.data?.scratches, { key: lg.league_key, name: lg.name })).join("");
+  const alertsHtml = alerts ? `<div class="home-scratches">${alerts}</div>` : "";
+
   const cards = sorted.map(lg => cardHtml(lg)).join("");
-  _c.innerHTML = `${continueHtml}<div class="home-grid">${cards}</div>`;
+  _c.innerHTML = `${alertsHtml}${continueHtml}<div class="home-grid">${cards}</div>`;
 
   _c.querySelectorAll("[data-home-card]").forEach(el => {
     el.addEventListener("click", (e) => {

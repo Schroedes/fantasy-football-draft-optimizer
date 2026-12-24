@@ -30,13 +30,21 @@ different FLEX starters.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from types import SimpleNamespace
 
 from ffdo.domain.constants import INJURY_OUT_STATUSES
-from ffdo.domain.models import PlayerProfile, SlotDiff, ValuedPlayer, WeeklyProjection
+from ffdo.domain.models import (
+    PlayerProfile, Scratch, SlotDiff, ValuedPlayer, WeeklyProjection,
+)
 from ffdo.engine import vor
 from ffdo.engine.replacement import FLEX_ELIGIBILITY, rank_by_position
 from ffdo.engine.scoring import score_stats
+
+# "NA" is Sleeper's mark for a player away from his team. Unlike the others it
+# says nothing about the rest of the season, so only the weekly lineup uses it.
+_NOT_PLAYING = INJURY_OUT_STATUSES | {"NA"}
 
 
 def weekly_value(
@@ -53,7 +61,7 @@ def weekly_value(
         profile = profiles.get(pid)
         if proj is None or profile is None:
             continue
-        if profile.team in bye_teams or profile.injury_status in INJURY_OUT_STATUSES:
+        if profile.team in bye_teams or profile.injury_status in _NOT_PLAYING:
             continue
         value_pts[pid] = score_stats(proj.stats, league.scoring_settings)
     return vor.compute(value_pts, profiles, league)
@@ -225,6 +233,92 @@ def diff(
             delta=round(value_of(best) - value_of(benched), 1),
             moves=moves, benched_player_id=benched))
     return rows
+
+
+def _has_started(pid: str | None, locked_teams: frozenset[str],
+                 profiles: Mapping[str, PlayerProfile]) -> bool:
+    profile = profiles.get(pid) if pid is not None else None
+    return profile is not None and profile.team in locked_teams
+
+
+def best_changes(
+    current_starters: Sequence[str | None],
+    valued: Mapping[str, ValuedPlayer],
+    locked_teams: frozenset[str],
+    profiles: Mapping[str, PlayerProfile],
+    league,
+) -> list[SlotDiff]:
+    """`diff` against the best lineup that can still be set.
+
+    `valued` is your own roster. The suggestions come from filling only the
+    slots whose starter hasn't played yet, with players who haven't either.
+    Starting from the best lineup regardless of locks, as `diff` alone would,
+    loses the next best bench player whenever the best one has already played.
+    What that lineup had and is now out of reach is still shown, as "missed".
+    """
+    slots = league.starting_slots
+    current = [*current_starters[:len(slots)]]
+    current += [None] * (len(slots) - len(current))
+    hindsight = diff(tuple(current), optimal_slots(valued, league), locked_teams,
+                     valued, profiles, league)
+
+    still_open = [i for i, pid in enumerate(current)
+                  if not _has_started(pid, locked_teams, profiles)]
+    available = {pid: vp for pid, vp in valued.items()
+                 if not _has_started(pid, locked_teams, profiles)}
+    open_league = SimpleNamespace(starting_slots=tuple(slots[i] for i in still_open))
+    possible = {}
+    for row in diff(tuple(current[i] for i in still_open),
+                    optimal_slots(available, open_league), frozenset(),
+                    available, profiles, open_league):
+        if row.status == "suggested_swap":
+            slot = still_open[row.slot_index]
+            possible[slot] = replace(
+                row, slot_index=slot,
+                moves=tuple((pid, still_open[to]) for pid, to in row.moves))
+
+    coming_in = {row.optimal_player_id for row in possible.values()}
+    going_out = {row.benched_player_id for row in possible.values()}
+    rows = []
+    for i, row in enumerate(hindsight):
+        if i in possible:
+            rows.append(possible[i])
+        elif row.status == "match" or (
+                row.status == "missed" and row.optimal_player_id not in coming_in
+                and (current[i] is None or current[i] not in going_out)):
+            rows.append(row)
+        else:
+            rows.append(SlotDiff(
+                slot_index=i, slot_label=slots[i], status="match",
+                current_player_id=current[i], optimal_player_id=None, delta=0.0))
+    return rows
+
+
+def scratches(
+    rows: Iterable[SlotDiff],
+    current_starters: Sequence[str | None],
+    locked_teams: frozenset[str],
+    profiles: Mapping[str, PlayerProfile],
+) -> list[Scratch]:
+    """The starters who are ruled out and can still be replaced, in slot order.
+
+    `rows` are `best_changes`' for the same lineup: whoever puts the starter on
+    the bench there is his replacement.
+    """
+    rows = list(rows)
+    swaps = {row.benched_player_id: row for row in rows if row.status == "suggested_swap"}
+    found = []
+    for row, pid in zip(rows, current_starters):
+        profile = profiles.get(pid) if pid is not None else None
+        if (profile is None or profile.injury_status not in _NOT_PLAYING
+                or _has_started(pid, locked_teams, profiles)):
+            continue
+        swap = swaps.get(pid)
+        found.append(Scratch(
+            player_id=pid, slot_label=row.slot_label, status=profile.injury_status,
+            replacement_id=swap.optimal_player_id if swap else None,
+            moves=swap.moves if swap else ()))
+    return found
 
 
 def suggested_lineup(rows: Iterable[SlotDiff]) -> dict[int, str | None]:

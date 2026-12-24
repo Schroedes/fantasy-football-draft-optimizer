@@ -7,6 +7,7 @@
 // queries, module-level singletons (only one season screen is ever mounted
 // at a time, same reasoning as board.js's _leagueKey/_container/_meta).
 import { isChopped, loadChopped, renderChopped } from "../chopped/chopped.js";
+import { loadScratchStyle, renderScratches } from "../scratches/scratches.js";
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({
@@ -24,6 +25,8 @@ function slotDisplay(slot) { return SLOT_DISPLAY[slot] || slot; }
 
 let _c, _key, _meta, _data;
 let _panel = "lineup", _pos = "OVR", _scope = "starters";
+const LINEUP_POLL_MS = 60000;   // a starter can be ruled out while the tab is open
+let _lineupTimer;
 let _lineupData = null;   // null until the Lineup tab has been opened at least once
 let _tradesData = null;   // null until the Trades tab has been opened at least once
 let _waiversData = null;  // null until the Waivers tab has been opened at least once
@@ -115,9 +118,18 @@ export async function mountSeason(container, leagueKey, meta) {
   _tbSuggestions = null;
   _tbSuggestionsPending = false;
 
+  loadScratchStyle();
+  clearInterval(_lineupTimer);
+  _lineupTimer = setInterval(() => {
+    // Nothing tells this screen it was left, so it checks for itself.
+    if (!container.isConnected || _c !== container) { clearInterval(_lineupTimer); return; }
+    if (_panel === "lineup" && _lineupData !== null && !_tradeBuilderOpen) loadLineup();
+  }, LINEUP_POLL_MS);
+
   container.innerHTML = SHELL;
   container.querySelector("#season-refresh").addEventListener("click", () => {
     _choppedData = null;   // the risks move with every finished game
+    _lineupData = null;
     load();
   });
   // One delegated listener on the never-replaced #season-body wrapper --
@@ -270,6 +282,8 @@ async function loadLineup() {
     if (_key !== myKey) return;
     result = { error: "Couldn't load the lineup" };
   }
+  // One failed refresh must not wipe an alert that is already on screen.
+  if (result.error && _lineupData && !_lineupData.error) return;
   _lineupData = result;
   render();
 }
@@ -331,7 +345,7 @@ function renderLineup() {
     </div>`;
   }).join("");
 
-  return `<div class="lineup-header">${escapeHtml(header)}</div><div class="lineup-list">${rows}</div>`;
+  return `${renderScratches(d.scratches)}<div class="lineup-header">${escapeHtml(header)}</div><div class="lineup-list">${rows}</div>`;
 }
 
 async function openChopped() {
