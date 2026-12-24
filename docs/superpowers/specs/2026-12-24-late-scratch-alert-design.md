@@ -33,6 +33,8 @@ This also fixes the Lineup tab's suggestions. They used to pick the best lineup 
 
 **The alert goes away** once you bench the player, or his game starts.
 
+**Phone push.** Where Home Assistant runs the app, a thread checks every league every five minutes while a game is still to come that day, from 12:00 UTC on. It covers starters who play that day, puts one league's scratches in one notification, and sends each player once a week. If Home Assistant's answer gets lost, the same notification is tried three times at most, and a repeat replaces the earlier one on the phone. Tapping it opens the league in Sleeper or ESPN, because this app can't set a lineup. With more than one phone it asks which to use instead of guessing, since one may belong to someone else. It doesn't touch the scorecard, which records only advice you opened.
+
 ## Approaches considered
 
 | Option | Trade-off |
@@ -46,11 +48,19 @@ This also fixes the Lineup tab's suggestions. They used to pick the best lineup 
 | **Alert as soon as he is ruled out, until kickoff (picked)** | Needs no kickoff times, and earlier news is useful too |
 | Alert only in the last hours | Would hide a Saturday ruling until Sunday |
 
+| Option | Trade-off |
+|---|---|
+| **Home Assistant's phone app (picked)** | Already runs the app, no account or key |
+| Browser notifications | Need HTTPS, which the app doesn't have |
+| A push service such as ntfy | Another service, and anyone who guesses the topic can read it |
+
 ## Known limits
+
+- One push per player: if the replacement is ruled out later and you hadn't made the change, there is no second push. The app itself always shows the current advice.
 
 - The alert is as fast as Sleeper. How soon it marks a game-day inactive hasn't been measured.
 - The scorecard still judges you on the first advice of the week, so following an alert isn't counted there.
 
 ## Files
 
-`engine/weekly_lineup.py`, `ingest/sleeper/weekly_projections.py`, `domain/models.py`, the lineup and home parts of `api/app.py`, the lineup part of `web/season/`, `web/home/`, and `web/scratches/` (new).
+`api/scratch_push.py` (new), `engine/weekly_lineup.py`, `ingest/sleeper/weekly_projections.py`, `domain/models.py`, the lineup and home parts of `api/app.py`, the lineup part of `web/season/`, `web/home/`, and `web/scratches/` (new).

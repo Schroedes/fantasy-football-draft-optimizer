@@ -20,6 +20,25 @@ router**. Use Tailscale to reach it away from home.
 
 If port 8000 is already taken, change it under the app's **Configuration** tab.
 
+## Late-scratch alerts on your phone
+
+On game days the app checks every five minutes whether one of your starters has
+been ruled out before his game, and sends the best replacement to your phone.
+Each player is sent once a week, from early morning on the day he plays.
+
+1. Install the **Home Assistant** app on your phone, sign in, and allow
+   notifications.
+2. Restart Fantasy Football Draft Optimizer. Your phone should say
+   "Late-scratch alerts are on".
+
+If several phones or tablets have the Home Assistant app, nothing is pushed
+until you choose one: Home Assistant lists their names in its notifications.
+Enter one under **Settings > Apps > Fantasy Football Draft Optimizer >
+Configuration**, such as `mobile_app_pixel_9`, and restart the app.
+
+Alerts need the `homeassistant_api` permission, which lets the app use Home
+Assistant's API. It only lists the notification services and sends to them.
+
 ## Bring over an existing database (optional)
 
 Skip this to start fresh and reconnect your leagues in the browser. Importing
