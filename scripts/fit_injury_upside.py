@@ -2,11 +2,13 @@
 
     uv run python scripts/fit_injury_upside.py [first_season last_season]
 
-Fits the two tables in `engine/injury_upside.py`:
+Fits the numbers in `engine/injury_upside.py`:
 
-SIT_CHANCE     Players on nflverse's final injury reports who were projected
-               for 6 or more points in one of the three weeks before. "Sat"
-               means Sleeper's stats have no game for them that week.
+Sitting        Players on nflverse's injury reports who were projected for 6
+               or more points in one of the three weeks before. Quarterbacks
+               must have played 30 snaps the week before, or stand-ins who
+               dress and never play count as sitting. "Sat" means Sleeper's
+               stats have no game for them that week.
 VACATED_SHARE  Players projected for 8 or more who played one week and missed
                the next: how much each teammate's projection rose, divided by
                the absent player's last projection. Teammates are ranked by
@@ -38,7 +40,7 @@ def _table(http: httpx.Client, path: str) -> list[dict[str, str]]:
 
 
 def _week(http: httpx.Client, feed: str, season: int, week: int) -> dict[str, tuple]:
-    """player -> (points, team, position, played)"""
+    """player -> (points, team, position, played, snaps)"""
     answer = http.get(f"{SLEEPER}/{feed}/nfl/{season}/{week}?season_type=regular"
                       + "".join(f"&position[]={p}" for p in POSITIONS))
     answer.raise_for_status()
@@ -48,7 +50,8 @@ def _week(http: httpx.Client, feed: str, season: int, week: int) -> dict[str, tu
         position = (row.get("player") or {}).get("position")
         if position in POSITIONS:
             found[row["player_id"]] = (stats.get("pts_half_ppr") or 0.0, row.get("team"),
-                                       position, (stats.get("gp") or 0) >= 1)
+                                       position, (stats.get("gp") or 0) >= 1,
+                                       stats.get("off_snp") or 0)
     return found
 
 
@@ -73,16 +76,25 @@ def main() -> None:
         for r in table:
             week, pid = int(r["week"]), sleeper_id.get(r["gsis_id"])
             if (r["game_type"] != "REG" or r["position"] not in POSITIONS or pid is None
-                    or week not in WEEKS
-                    or r["report_status"] not in ("Questionable", "Doubtful")):
+                    or week not in WEEKS):
                 continue
             recent = [projected[season, w][pid][0] for w in range(max(1, week - 3), week)
                       if pid in projected[season, w]]
-            if max(recent, default=0) >= 6:
-                sat[r["report_status"], r["position"]].append(not played(season, week, pid))
-    print("SIT_CHANCE")
+            if max(recent, default=0) < 6:
+                continue
+            group = "QB" if r["position"] == "QB" else "other"
+            missed = not played(season, week, pid)
+            before = actual.get((season, week - 1), {}).get(pid)
+            if before is not None and before[3]:
+                sat["any status, played the week before", group, ""].append(missed)
+            if group == "QB" and (before is None or before[4] < 30):
+                continue
+            if r["report_status"] in ("Questionable", "Doubtful"):
+                sat[r["report_status"], group, "all"].append(missed)
+                sat[r["report_status"], group, r["practice_status"].strip()].append(missed)
+    print("Sitting")
     for key, misses in sorted(sat.items()):
-        print(f"  {key[0]:13}{key[1]:3} {sum(misses) / len(misses):.2f}  ({len(misses)} players)")
+        print(f"  {' / '.join(key):75} {sum(misses) / len(misses):.2f}  ({len(misses)})")
 
     rises = defaultdict(list)
     for season in seasons:

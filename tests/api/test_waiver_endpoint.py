@@ -432,6 +432,9 @@ def test_waivers_lists_the_backup_to_a_questionable_starter(
         def close(self): pass
 
     monkeypatch.setattr("ffdo.ingest.client.SleeperClient", _FakeClient)
+    monkeypatch.setattr("ffdo.ingest.practice_reports.fetch", lambda season: (
+        "game_type,team,week,position,full_name,report_status,practice_status\n"
+        "REG,BBB,10,RB,R B,Questionable,Limited Participation in Practice\n"))
     res = TestClient(create_app()).get("/api/leagues/sleeper:L1:2026/waivers")
 
     assert res.status_code == 200
@@ -442,5 +445,6 @@ def test_waivers_lists_the_backup_to_a_questionable_starter(
     if expected:
         assert rows[0]["if_sits"]["player_id"] == "p_rb"
         assert rows[0]["if_sits"]["status"] == "Questionable"
+        assert rows[0]["if_sits"]["practice"] == "limited"
         assert rows[0]["drop"] is None   # three players on a five-man roster
         assert week["hold"] == week["backups"] == []

@@ -359,6 +359,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest.sleeper import transactions as transactions_mod
     from ffdo.ingest.sleeper import waivers as waivers_mod
     from ffdo.engine import injury_upside as injury_upside_mod
+    from ffdo.ingest import practice_reports as practice_reports_mod
     from ffdo.engine import waiver_value as waiver_value_mod
     from ffdo.ingest.sleeper import weekly_projections as weekly_projections_mod
     from ffdo.ingest.sleeper import schedule as schedule_mod
@@ -435,6 +436,7 @@ def create_app() -> FastAPI:
     # Stats fetches that failed recently -- see `_load_or_last_copy`.
     stats_failure_caches: dict[tuple, _TTLCache] = {}
     actuals_caches: dict[tuple[str, int], _TTLCache] = {}
+    practice_caches: dict[tuple[int, int], _TTLCache] = {}
     waiver_claims_caches: dict[tuple[str, int], _TTLCache] = {}
     # An hour, though the schedule rarely changes: the fallback table is
     # cached here too, so this also bounds how long an outage outlives itself.
@@ -3049,6 +3051,16 @@ def create_app() -> FastAPI:
             logging.getLogger("ffdo.api").warning("injury status: no NFL week (%s)", exc)
             return profiles
 
+    def _practice_reports(nfl, profiles: dict) -> dict:
+        """This week's official injury reports, empty if they can't be had."""
+        cache = practice_caches.setdefault((nfl.season, nfl.week), _TTLCache(ttl_seconds=3600))
+        return _load_or_last_copy(
+            ("practice reports", nfl.season, nfl.week),
+            lambda: cache.get(lambda: practice_reports_mod.parse(
+                practice_reports_mod.fetch(nfl.season), nfl.week, profiles)),
+            lambda: cache.value,
+            "practice reports: fetch failed, using averages") or {}
+
     def _week_upside(
         lg: TrackedLeague, you, starters, *, free_agent_ids, valued: dict, profiles: dict,
     ) -> injury_upside_mod.WeekUpside:
@@ -3080,6 +3092,7 @@ def create_app() -> FastAPI:
         if not games or weekly_proj is None:
             return injury_upside_mod.WeekUpside()
 
+        reports = _practice_reports(nfl, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
         weekly = weekly_lineup_mod.weekly_value(
             weekly_proj, lg, weekly_points=weekly_proj, profiles=profiles,
@@ -3087,14 +3100,16 @@ def create_app() -> FastAPI:
         return injury_upside_mod.week_upside(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you),
             {pid: vp.projected_points for pid, vp in weekly.items()},
-            valued, profiles, starters, schedule_mod.locked_teams(games), lg)
+            valued, profiles, starters, schedule_mod.locked_teams(games), lg,
+            reports=reports)
 
     def _week_upside_json(upside: injury_upside_mod.WeekUpside, profiles: dict) -> dict:
         def _name(pid: str | None) -> dict | None:
             return None if pid is None else {
                 "player_id": pid, "name": profiles[pid].full_name,
                 "position": profiles[pid].position, "team": profiles[pid].team,
-                "status": profiles[pid].injury_status}
+                "status": profiles[pid].injury_status,
+                "practice": upside.reports[pid].practice if pid in upside.reports else None}
 
         def _row(u) -> dict:
             return {

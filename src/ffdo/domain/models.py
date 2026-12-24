@@ -292,6 +292,13 @@ class WeeklyProjection:
 
 
 @dataclass(frozen=True, slots=True)
+class PracticeReport:
+    """A player's line on his team's official injury report."""
+    practice: str | None      # "none", "limited" or "full"
+    game_status: str | None   # "Questionable" and so on, once announced
+
+
+@dataclass(frozen=True, slots=True)
 class SlotDiff:
     slot_index: int                   # index into league.starting_slots (NOT roster_positions)
     slot_label: str                   # "RB", "FLEX", etc. -- starting_slots[slot_index]

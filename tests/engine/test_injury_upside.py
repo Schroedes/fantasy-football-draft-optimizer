@@ -2,10 +2,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from ffdo.domain.models import PlayerProfile, ValuedPlayer
+from ffdo.domain.models import PlayerProfile, PracticeReport, ValuedPlayer
 from ffdo.engine import injury_upside
 
-RB_SITS = injury_upside.SIT_CHANCE["Questionable"]["RB"]
+RB_SITS = injury_upside._NOT_YET_ANNOUNCED
 RB_SHARE = injury_upside.VACATED_SHARE["RB"][0]
 
 
@@ -22,11 +22,12 @@ def _world(rows):
     return profiles, valued, points
 
 
-def _run(rows, roster, free, starters, *, slots=("RB",), bench=2, locked=()):
+def _run(rows, roster, free, starters, *, slots=("RB",), bench=2, locked=(), reports=None):
     profiles, valued, points = _world(rows)
     league = SimpleNamespace(starting_slots=slots, roster_positions=(*slots, *["BN"] * bench))
     return injury_upside.week_upside(
-        free, roster, points, valued, profiles, starters, frozenset(locked), league)
+        free, roster, points, valued, profiles, starters, frozenset(locked), league,
+        reports=reports)
 
 
 STARTER_AND_BACKUP = {
@@ -126,7 +127,7 @@ def test_a_free_agent_who_beats_your_starter_needs_no_injury():
 
 def test_a_better_defense_replaces_yours():
     rows = {"mine": ("DEF", "CAR", 5.0, None, 5.0), "worst": ("WR", "NYJ", 5.0, None, -9.0),
-            "free": ("DEF", "DEN", 9.0, None, 0.0)}
+            "free": ("DEF", "DEN", 9.0, None, 2.0)}
     [free] = _run(rows, ["mine", "worst"], ["free"], ["mine"], slots=("DEF",), bench=1).adds
     assert free.drop_player_id == "mine"
 
@@ -154,3 +155,38 @@ def test_what_your_own_backup_gains_counts_against_a_pickup():
             "worst": ("WR", "NYJ", 5.0, None, -9.0), "free": ("RB", "DAL", 9.5, None, 0.0),
             "other": ("RB", "GB", 5.0, "Questionable", 0.0)}
     assert _run(rows, ["second", "worst"], ["free"], ["second"], bench=1).adds == ()
+
+
+def test_nobody_worth_more_than_the_pickup_adds_is_dropped():
+    def _adds(value):
+        rows = {**STARTER_AND_BACKUP, "worst": ("WR", "NYJ", 5.0, None, value)}
+        found = _run(rows, ["starter", "bench", "worst"], ["backup"], ["starter"])
+        return [u.player_id for u in found.adds], [b.player_id for b in found.backups]
+
+    assert _adds(0.5) == (["backup"], [])
+    assert _adds(200.0) == ([], ["backup"])   # still shown, as not worth it
+
+
+@pytest.mark.parametrize("position, status, report, expected", [
+    ("RB", None, None, None),
+    ("RB", "Out", None, None),
+    ("DEF", "Questionable", None, None),
+    ("RB", "Doubtful", None, 0.98),
+    ("RB", "Questionable", None, 0.22),
+    ("QB", "Questionable", PracticeReport("limited", None), 0.22),
+    ("QB", "Questionable", PracticeReport("full", None), 0.14),
+    ("WR", "Questionable", PracticeReport("none", None), 0.22),      # maybe a rest day
+    ("WR", "Questionable", PracticeReport("none", "Questionable"), 0.45),
+    ("TE", "Questionable", PracticeReport("full", "Questionable"), 0.07),
+    ("QB", "Questionable", PracticeReport(None, "Questionable"), 0.47),
+    ("RB", "Questionable", PracticeReport("none", "Doubtful"), 0.98),
+])
+def test_the_chance_of_sitting_follows_the_practice_report(position, status, report, expected):
+    profile = PlayerProfile("p", "P", "X", position, "SEA", 25, 3, status, True)
+    assert injury_upside.sit_chance(profile, report) == expected
+
+
+def test_reports_reach_the_players_they_are_about():
+    found = _run(STARTER_AND_BACKUP, ["starter", "bench", "worst"], ["backup"], ["starter"],
+                 reports={"starter": PracticeReport("none", "Questionable")})
+    assert found.adds[0].chance == pytest.approx(0.45)

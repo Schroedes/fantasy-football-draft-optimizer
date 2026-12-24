@@ -23,7 +23,12 @@ The Waivers tab ranks pickups by value over the rest of the season. A backup beh
 
 ## How it works
 
-**How likely he sits**, by final injury report and position, seasons 2022 to 2025: questionable backs 29% of 207, receivers 23%, tight ends 22%, quarterbacks 55% (dressing without playing counts as missing). All 104 doubtful players sat.
+**How likely he sits**, from nflverse's injury reports for 2022 to 2025. Once the team has listed him as questionable, it goes by how he practiced last. Before that, usually Friday, it is 22% unless he practiced in full. All 92 doubtful players sat. If this week's reports can't be fetched, the 22% is used.
+
+| Listed as questionable | Did not practice | Limited | Full |
+|---|---|---|---|
+| Backs, receivers, tight ends | 45% (123) | 24% (453) | 7% (96) |
+| Quarterbacks who started the week before | 73% (11) | 46% (50) | 14% (7) |
 
 **What the backup gains.** When a back projected for 8 or more misses a game, the next back's projection rises by a third of his, and the one after by almost as much. A quarterback's backup gets 78%. Receivers' points spread thinly. "Next" goes by this week's projections, because Sleeper moves hurt players down its depth charts.
 
@@ -31,7 +36,7 @@ The Waivers tab ranks pickups by value over the rest of the season. A backup beh
 
 Goals 3 to 5 were added after Noah asked why Brian Robinson wasn't suggested behind Bijan Robinson: he projected 10.1 if Bijan sat, just under two players on Noah's bench, and nothing on the screen said so. Receivers are left out of goal 4, because their points spread over several teammates.
 
-**Who to drop**: the lowest season value among players your lineup won't need whoever sits, and nobody who is only out for this week.
+**Who to drop**: the lowest season value among players your lineup won't need whoever sits, and nobody who is only out for this week. He is given up only if the pickup's average gain this week is more than the season value lost, both in points.
 
 **The season list** no longer drops a player marked to keep. It drops one of this week's starters only for someone at his position.
 
@@ -47,11 +52,13 @@ Games already started count as settled, and injuries are at most five minutes ol
 
 ## Known limits
 
-- The chance ignores the kind of injury and practice reports. Hamstrings (44% of 81) and concussions (39% of 33) sat more often than average, but the app doesn't read either yet.
+- It assumes you learn who sits before the lineup spot in question locks. If the questionable player plays Sunday night and the one you would bench played at noon, you have to guess. The feed has no kickoff times.
+- The kind of injury isn't used. In keeper leagues neither is a player's value as next year's keeper.
+- Before the game status is announced, a missed practice counts for nothing, since it may be a rest day.
 - Players are treated as sitting independently of each other.
 - A backup nobody projects, most often a quarterback, isn't found.
 - The 5-point minimum on the season list is unchanged.
 
 ## Files
 
-`engine/injury_upside.py`, `scripts/fit_injury_upside.py` (new), `engine/waiver_value.py`, `engine/weekly_lineup.py`, the waiver and home parts of `api/app.py`, `web/season/`.
+`engine/injury_upside.py`, `ingest/practice_reports.py`, `scripts/fit_injury_upside.py` (new), `engine/waiver_value.py`, `engine/weekly_lineup.py`, the waiver and home parts of `api/app.py`, `web/season/`.

@@ -15,24 +15,30 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
 from typing import Final
 
 from ffdo.domain.constants import OFFENSE_POSITIONS
-from ffdo.domain.models import PlayerProfile, ValuedPlayer
+from ffdo.domain.models import PlayerProfile, PracticeReport, ValuedPlayer
 from ffdo.engine.waiver_value import position_cap
 from ffdo.engine.weekly_lineup import fill_slots
 
-# Both tables: scripts/fit_injury_upside.py, seasons 2022 to 2025.
+# These tables: scripts/fit_injury_upside.py, seasons 2022 to 2025.
 
-# How often a player with this final injury report missed the game. The chance
-# for a quarterback is high because dressing without playing counts as missing.
-# Every one of 104 doubtful players missed; kept just short of certain.
-SIT_CHANCE: Final[dict[str, dict[str, float]]] = {
-    "Questionable": {"QB": 0.55, "RB": 0.29, "WR": 0.23, "TE": 0.22},
-    "Doubtful": {"QB": 0.98, "RB": 0.98, "WR": 0.98, "TE": 0.98},
+# How often a player who was due to play missed the game, by how he practiced
+# last. Quarterbacks are those who had started the week before; few of them
+# didn't practice (11) or practiced in full (7). The other positions are too
+# alike to tell apart. `None`: listed as questionable, but not how he practiced.
+_FINAL_QUESTIONABLE: Final[dict[str, dict[str | None, float]]] = {
+    "QB": {"none": 0.73, "limited": 0.46, "full": 0.14, None: 0.47},
+    "other": {"none": 0.45, "limited": 0.24, "full": 0.07, None: 0.25},
 }
+# Before the team has announced a game status, a player on the injury report
+# who played the week before.
+_NOT_YET_ANNOUNCED: Final[float] = 0.22
+# All 92 doubtful players missed; kept just short of certain.
+_DOUBTFUL: Final[float] = 0.98
 
 # The part of an absent player's projection that each teammate at his position
 # gains, the teammate with the highest projection first.
@@ -46,6 +52,28 @@ VACATED_SHARE: Final[dict[str, tuple[float, ...]]] = {
 _MIN_GAIN = 1.0        # points added if the player sits; less isn't worth a roster move
 _PER_POSITION = 8      # free agents looked at closely, by the most they could score
 _MAX_DOUBTS = 8        # questionable players weighed at once: 2 ** 8 combinations
+
+
+def sit_chance(profile: PlayerProfile, report: PracticeReport | None = None) -> float | None:
+    """The chance that a player listed as questionable or doubtful sits, `None`
+    for anyone else. Without a `report` his team hasn't announced anything, or
+    nobody could tell us."""
+    if profile.position not in OFFENSE_POSITIONS:
+        return None
+    if profile.injury_status == "Doubtful":
+        return _DOUBTFUL
+    if profile.injury_status != "Questionable":
+        return None
+    by_practice = _FINAL_QUESTIONABLE["QB" if profile.position == "QB" else "other"]
+    if report is None:
+        return _NOT_YET_ANNOUNCED
+    if report.game_status == "Doubtful":
+        return _DOUBTFUL
+    if report.game_status == "Questionable":
+        return by_practice[report.practice]
+    # Missing practice early in the week may be a rest day, but a full one is
+    # as good a sign then as later.
+    return by_practice["full"] if report.practice == "full" else _NOT_YET_ANNOUNCED
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +104,7 @@ class WeekUpside:
     backups: tuple[FreeBackup, ...] = ()
     holds: tuple[InjuryUpside, ...] = ()   # the same for players on your bench
     lineup: frozenset[str] = frozenset()   # your best lineup if everyone plays
+    reports: Mapping[str, PracticeReport] = field(default_factory=dict)
     checked: int | None = None             # free agents looked at; None if not possible
 
     @property
@@ -93,6 +122,7 @@ def week_upside(
     locked_teams: frozenset[str],
     league,
     *,
+    reports: Mapping[str, PracticeReport] | None = None,
     top_n: int = 5,
 ) -> WeekUpside:
     """`points` is this week's projection for everyone in the NFL who can play.
@@ -107,11 +137,8 @@ def week_upside(
     open_slots = [slot for slot, pid in zip(slots, starters) if not started(pid)]
     mine = [pid for pid in roster_ids if pid in points]
 
-    doubts = {
-        pid: SIT_CHANCE[profiles[pid].injury_status][profiles[pid].position]
-        for pid in points
-        if profiles[pid].injury_status in SIT_CHANCE
-        and profiles[pid].position in OFFENSE_POSITIONS}
+    chances = {pid: sit_chance(profiles[pid], (reports or {}).get(pid)) for pid in points}
+    doubts = {pid: chance for pid, chance in chances.items() if chance is not None}
 
     # backup -> {questionable teammate: points gained if he sits}
     boosts: dict[str, dict[str, float]] = defaultdict(dict)
@@ -216,6 +243,9 @@ def week_upside(
                    and (not at_cap or pid in same)]
         return bool(options), options[0] if options else None
 
+    def season_value(pid: str) -> float:
+        return max(0.0, valued[pid].vor) if pid in valued else 0.0
+
     candidates: dict[str, list[str]] = defaultdict(list)
     for pid in free_agent_ids:
         if points.get(pid, 0.0) > 0:
@@ -232,6 +262,11 @@ def week_upside(
             worth = upside(
                 fa_id, mine, [pid for pid in mine if pid != drop_id] + [fa_id], drop_id)
             if worth is None:
+                continue
+            # Both are in points. Giving up more over the rest of the season
+            # than he brings on average this week is a bad trade.
+            if drop_id is not None and (
+                    season_value(drop_id) - season_value(fa_id) >= worth.expected_gain):
                 continue
             if worth.if_sits_id is not None:
                 found.append(worth)
@@ -263,4 +298,4 @@ def week_upside(
             behind_id=(min(stand_ins, key=lambda pid: (points[pid], pid))
                        if mate not in used and stand_ins else None)))
     return WeekUpside(adds=adds, backups=tuple(backups), holds=tuple(holds),
-                      lineup=frozenset(if_all_play), checked=len(free))
+                      lineup=frozenset(if_all_play), reports=reports or {}, checked=len(free))
