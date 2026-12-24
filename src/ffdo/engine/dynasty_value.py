@@ -41,7 +41,10 @@ def annuity_value(
     current_season: int,
     horizon_years: int = HORIZON_YEARS,
     discount_rate: float = DISCOUNT_RATE,
+    this_season: float | None = None,
 ) -> float:
+    """`this_season` replaces `current_full` for this season alone, for a
+    player who will miss part of it but whose later seasons are intact."""
     if profile.age is None:
         return current_full
 
@@ -55,7 +58,7 @@ def annuity_value(
     # the plan's Task 4 note for why summing year 0 on top of an average
     # of the other years (instead of folding it in) silently doubles the
     # result whenever `age_curve` has no data for this player's future ages.
-    total_value = current_full
+    total_value = current_full if this_season is None else this_season
     total_weight = 1.0
     cumulative_delta = 0.0
     for year in range(1, horizon_years + 1):
