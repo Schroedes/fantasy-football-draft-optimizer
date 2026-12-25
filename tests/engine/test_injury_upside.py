@@ -236,3 +236,24 @@ def test_a_teammate_is_raised_until_the_feed_catches_up():
     # Out since before last week: nothing left to price in.
     del last_week["out"]
     assert injury_upside.after_ruled_out(points, last_week, profiles) == (points, {})
+
+
+def test_a_teammate_is_not_raised_above_the_player_who_is_out():
+    """Two quarterbacks shared the week before; one can't get both shares."""
+    rows = {"out": ("QB", "NYJ", None, "Out", 0.0), "next": ("QB", "NYJ", 9.0, None, 0.0)}
+    profiles, _valued, points = _world(rows)
+    raised, _because = injury_upside.after_ruled_out(points, {"out": 11.0, "next": 8.0}, profiles)
+    assert raised["next"] == 11.0   # not 8.0 + 0.78 * 11.0
+    # Already the better of the two: nothing to add.
+    points["next"] = 12.0
+    assert injury_upside.after_ruled_out(
+        points, {"out": 11.0, "next": 12.0}, profiles) == (points, {})
+
+
+def test_a_quarterback_who_already_has_the_job_leaves_nothing_for_the_next():
+    rows = {"out": ("QB", "PHI", None, "Out", 0.0), "third": ("QB", "PHI", 0.0, None, 0.0),
+            "starts": ("QB", "PHI", 11.4, None, 0.0)}
+    profiles, _valued, points = _world(rows)
+    # `starts` had no projection last week.
+    assert injury_upside.after_ruled_out(
+        points, {"out": 11.0, "third": 0.0}, profiles) == (points, {})
