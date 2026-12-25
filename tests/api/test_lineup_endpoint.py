@@ -1,6 +1,7 @@
 """`GET /api/leagues/{league_key}/lineup` -- this week's optimal-lineup diff."""
 
 import json
+from datetime import datetime
 
 import httpx
 import pytest
@@ -748,7 +749,7 @@ def test_lineup_uses_the_player_lists_status_when_the_fresh_one_fails(monkeypatc
 
     def _down(*args):
         raise httpx.ConnectError("down")
-    monkeypatch.setattr("ffdo.ingest.sleeper.weekly_projections.fetch_injuries", _down)
+    monkeypatch.setattr("ffdo.ingest.sleeper.weekly_projections.fetch_news", _down)
     assert [s["player_id"] for s in _lineup_scratches()] == ["p_wr"]
 
 
@@ -839,3 +840,86 @@ def test_a_starter_hurt_in_the_game_does_not_raise_his_backup(monkeypatch, tmp_p
     body = _star_out_page(monkeypatch, tmp_path, "lineup", team_started=True, star_yards=150)
     assert not any(player and player["raised_by"] for d in body["diff"]
                    for player in (d["current"], d["optimal"], d["benched"]))
+
+
+# -- a starter whose projection disappears --
+
+class _SundayNoon(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 11, 15, 17, 0, tzinfo=tz)
+
+
+def _unprojected_extra(*, status="pre_game", date="2026-11-15", teammates=10, team_plays=True):
+    """p_wr has only a draft position left, while his team CCC is projected.
+    ESPN isn't asked; nothing but the gap says he may not play."""
+    mates = [{"player_id": f"ccc{i}", "stats": {"rec_yd": 10.0}, "player": {"team": "CCC"}}
+             for i in range(teammates)]
+    feed = [row for row in _WEEKLY_PROJ if row["player_id"] != "p_wr"] + [
+        _WR2_PROJ, *mates,
+        {"player_id": "p_wr", "stats": {"adp_dd_ppr": 1000.0},
+         "player": {"team": "CCC", "injury_status": None}}]
+    games = [{"status": status, "date": date, "home": "CCC" if team_plays else "EEE",
+              "away": "FFF", "week": 10},
+             {"status": "pre_game", "date": "2026-11-16", "home": "AAA", "away": "BBB",
+              "week": 10}]
+    return _scratch_extra(**{f"{PROJECTIONS}/2026/10": feed, f"{SCHEDULE}/2026": games})
+
+
+def _unprojected_scratches(monkeypatch, tmp_path, **over):
+    monkeypatch.setattr(app_mod, "datetime", _SundayNoon)
+    _seed(monkeypatch, tmp_path, _tracked(
+        roster_positions=("QB", "RB", "WR", "BN", "BN")), extra=_unprojected_extra(**over))
+    return [(s["player_id"], s["status"], (s["replacement"] or {}).get("player_id"))
+            for s in _lineup_scratches()]
+
+
+def test_lineup_warns_when_a_starters_projection_disappears(monkeypatch, tmp_path):
+    assert _unprojected_scratches(monkeypatch, tmp_path) == [("p_wr", "Unprojected", "p_wr2")]
+
+
+def test_lineup_warns_even_while_espn_still_projects_him(monkeypatch, tmp_path):
+    _espn_weekly(monkeypatch, [_espn_entry("W R", 3, {"42": 90.0, "53": 6.0})])
+    assert _unprojected_scratches(monkeypatch, tmp_path) == [("p_wr", "Unprojected", "p_wr2")]
+
+
+@pytest.mark.parametrize("over", [
+    {"team_plays": False},        # on a bye
+    {"status": "in_game"},        # his game has started
+    {"date": "2026-11-16"},       # he plays tomorrow
+    {"teammates": 3},             # the feed is missing most of his team
+], ids=["bye", "started", "tomorrow", "patchy feed"])
+def test_lineup_does_not_warn_about_a_missing_projection_that_means_nothing(
+        monkeypatch, tmp_path, over):
+    assert _unprojected_scratches(monkeypatch, tmp_path, **over) == []
+
+
+def test_lineup_does_not_warn_about_projections_it_could_not_fetch(monkeypatch, tmp_path):
+    def _down(*args):
+        raise httpx.ReadTimeout("too slow")
+    monkeypatch.setattr("ffdo.ingest.sleeper.weekly_projections.fetch_news", _down)
+    assert _unprojected_scratches(monkeypatch, tmp_path) == []
+
+
+def test_an_outage_after_a_good_answer_drops_the_gap_but_keeps_the_injuries(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(app_mod, "datetime", _SundayNoon)
+    extra = _unprojected_extra()
+    extra[f"{PROJECTIONS}/2026/10"].append(
+        {"player_id": "p_qb", "stats": {}, "player": {"team": "AAA", "injury_status": "Out"}})
+    _seed(monkeypatch, tmp_path, _tracked(), extra=extra)
+    clock = [1000.0]
+    monkeypatch.setattr(app_mod.time, "monotonic", lambda: clock[0])
+    client = TestClient(create_app())
+
+    def scratched():
+        body = client.get("/api/leagues/sleeper:L1:2026/lineup").json()
+        return [s["player_id"] for s in body["scratches"]]
+
+    assert scratched() == ["p_qb", "p_wr"]
+
+    def _down(*args):
+        raise httpx.ReadTimeout("too slow")
+    monkeypatch.setattr("ffdo.ingest.sleeper.weekly_projections.fetch_news", _down)
+    clock[0] += 301
+    assert scratched() == ["p_qb"]

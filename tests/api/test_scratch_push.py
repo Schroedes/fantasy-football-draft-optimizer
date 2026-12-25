@@ -285,3 +285,17 @@ def test_a_lost_answer_in_one_league_does_not_stop_the_others(tmp_path):
     _push(tmp_path, _no_answer(phone), [_scratch()], leagues=[
         _tracked(name="One"), _tracked(league_key="two", name="Two")]).check(SUNDAY)
     assert [title.split(":")[0] for _, title, _ in _alerts(phone)] == ["One", "Two"]
+
+
+def test_a_starter_without_a_projection_is_not_called_ruled_out(tmp_path):
+    phone, scratches = _Phone(), [_scratch(status="Unprojected")]
+    _push(tmp_path, phone, scratches).check(SUNDAY)
+    assert _alerts(phone)[0][1] == (
+        "Test League: Will Receiver has no projection today and may not play")
+
+
+def test_several_starters_with_one_unprojected_may_not_play(tmp_path):
+    phone = _Phone()
+    _push(tmp_path, phone, [_scratch(status="Unprojected"),
+                            _scratch("p_te", name="Tim End")]).check(SUNDAY)
+    assert _alerts(phone)[0][1] == "Test League: 2 starters may not play"

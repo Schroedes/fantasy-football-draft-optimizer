@@ -62,7 +62,7 @@ def test_fetch_ignores_boolean_stat_values():
     assert "some_flag" not in out["p1"].stats
 
 
-def test_fetch_injuries_reads_every_player_the_feed_knows_projected_or_not():
+def test_fetch_news_reads_every_player_the_feed_knows_projected_or_not():
     def handler(request):
         return httpx.Response(200, json=[
             {"player_id": "out", "stats": {}, "player": {"injury_status": "Out"}},
@@ -70,11 +70,11 @@ def test_fetch_injuries_reads_every_player_the_feed_knows_projected_or_not():
             {"player_id": "unknown", "stats": {"rec": 1.0}},
         ])
 
-    assert weekly_projections.fetch_injuries(_client(handler), 2026, 10) == {
+    assert weekly_projections.fetch_news(_client(handler), 2026, 10).injuries == {
         "out": "Out", "fit": None}
 
 
-def test_fetch_injuries_never_asks_for_the_same_url_twice():
+def test_fetch_news_never_asks_for_the_same_url_twice():
     """Sleeper's CDN keeps an answer for ten minutes, too long before kickoff."""
     seen = []
 
@@ -83,6 +83,27 @@ def test_fetch_injuries_never_asks_for_the_same_url_twice():
         return httpx.Response(200, json=[])
 
     client = _client(handler)
-    weekly_projections.fetch_injuries(client, 2026, 10)
-    weekly_projections.fetch_injuries(client, 2026, 10)
+    weekly_projections.fetch_news(client, 2026, 10)
+    weekly_projections.fetch_news(client, 2026, 10)
     assert len(set(seen)) == 2
+
+
+def _news(rows):
+    return weekly_projections.fetch_news(
+        _client(lambda request: httpx.Response(200, json=rows)), 2026, 10)
+
+
+def _team(n, team="HOU"):
+    return [{"player_id": f"{team}{i}", "stats": {"rec_yd": 10.0}, "player": {"team": team}}
+            for i in range(n)]
+
+
+def test_fetch_news_notices_a_player_left_out_of_his_teams_projections():
+    """Draft positions stay in the feed for a player who won't be playing."""
+    benched = {"player_id": "p1", "stats": {"adp_dd_ppr": 1000.0}, "player": {"team": "HOU"}}
+    assert _news([*_team(12), benched]).unprojected == {"p1"}
+
+
+def test_fetch_news_blames_the_feed_when_the_whole_team_is_missing():
+    gone = {"player_id": "p1", "stats": {}, "player": {"team": "HOU"}}
+    assert _news([*_team(12, "PHI"), *_team(3), gone]).unprojected == frozenset()

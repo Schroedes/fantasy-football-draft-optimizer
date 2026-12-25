@@ -7,11 +7,29 @@ ContaminatedProjectionError-style guard here."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections import Counter
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from ffdo.domain.models import WeeklyProjection
 from ffdo.ingest.client import PROJECTIONS, SleeperClient
+
+
+# A team has at least 14 projected players in a normal week. Below this, it is
+# the feed that is missing something, not the player.
+_MIN_TEAMMATES = 8
+
+
+class PlayerNews(NamedTuple):
+    injuries: dict[str, str | None]   # everyone's injury status, None if he has none
+    unprojected: frozenset[str]       # players left out while their team is projected
+
+
+def _is_projected(row: dict[str, Any]) -> bool:
+    """Whether there is more than draft positions, which even a player who
+    won't be on the field keeps."""
+    return any(key != "gp" and "adp_" not in key and isinstance(value, (int, float))
+               for key, value in (row.get("stats") or {}).items())
 
 
 def _url(season: int, week: int) -> str:
@@ -28,19 +46,24 @@ def _rows(sleeper: SleeperClient, url: str) -> list[dict[str, Any]]:
     return raw
 
 
-def fetch_injuries(sleeper: SleeperClient, season: int, week: int) -> dict[str, str | None]:
-    """Each player's injury status right now, `None` if he has none.
+def fetch_news(sleeper: SleeperClient, season: int, week: int) -> PlayerNews:
+    """Who is hurt, and who isn't expected to play, right now.
 
     The feed attaches the player to his projection, and lists players it has no
     projection for too. The full player list says the same but may only be
     fetched once a day. The extra parameter gets past Sleeper's CDN, which
     otherwise answers with a copy up to ten minutes old.
     """
-    return {
-        str(row["player_id"]): row["player"].get("injury_status") or None
-        for row in _rows(sleeper, f"{_url(season, week)}&_={uuid4().hex}")
-        if row.get("player_id") and isinstance(row.get("player"), dict)
-    }
+    rows = [row for row in _rows(sleeper, f"{_url(season, week)}&_={uuid4().hex}")
+            if row.get("player_id") and isinstance(row.get("player"), dict)]
+    projected = Counter(row["player"].get("team") for row in rows if _is_projected(row))
+    return PlayerNews(
+        injuries={str(row["player_id"]): row["player"].get("injury_status") or None
+                  for row in rows},
+        unprojected=frozenset(
+            str(row["player_id"]) for row in rows
+            if not _is_projected(row)
+            and projected[row["player"].get("team")] >= _MIN_TEAMMATES))
 
 
 def fetch(sleeper: SleeperClient, season: int, week: int) -> dict[str, WeeklyProjection]:

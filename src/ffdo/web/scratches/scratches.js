@@ -4,6 +4,7 @@
 const REASON = {
   Out: "is out", IR: "is on injured reserve", PUP: "is on the PUP list",
   Sus: "is suspended", NA: "is away from the team",
+  Unprojected: "has no projection today and may not play",
 };
 const SLOT_DISPLAY = { FLEX: "WRT", SUPER_FLEX: "WRTQ" };
 

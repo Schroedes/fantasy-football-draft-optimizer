@@ -44,7 +44,10 @@ from ffdo.engine.scoring import score_stats
 
 # "NA" is Sleeper's mark for a player away from his team. Unlike the others it
 # says nothing about the rest of the season, so only the weekly lineup uses it.
-_NOT_PLAYING = INJURY_OUT_STATUSES | {"NA"}
+# "Unprojected" is this app's own, for a player who has no injury status but
+# isn't expected to play today, such as one left on the practice squad.
+UNPROJECTED = "Unprojected"
+_NOT_PLAYING = INJURY_OUT_STATUSES | {"NA", UNPROJECTED}
 
 
 def playable_points(

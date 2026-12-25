@@ -31,6 +31,7 @@ _PHONE = "mobile_app_"
 _REASON = {
     "Out": "is out", "IR": "is on injured reserve", "PUP": "is on the PUP list",
     "Sus": "is suspended", "NA": "is away from the team",
+    "Unprojected": "has no projection today and may not play",
 }
 
 _log = logging.getLogger(__name__)
@@ -101,7 +102,9 @@ def _notification(league: TrackedLeague, scratches: list[dict]) -> tuple[str, st
     if len(scratches) == 1:
         only = scratches[0]
         return f"{league.name}: {only['name']} {_reason(only)}", _advice(only)
-    return (f"{league.name}: {len(scratches)} starters are ruled out",
+    state = ("may not play" if any(s["status"] == "Unprojected" for s in scratches)
+             else "are ruled out")
+    return (f"{league.name}: {len(scratches)} starters {state}",
             "\n".join(f"{s['name']} {_reason(s)}. {_advice(s)}" for s in scratches))
 
 
@@ -113,7 +116,7 @@ def _team_page(league: TrackedLeague) -> str:
     return f"https://sleeper.com/leagues/{league.provider_league_id}"
 
 
-def _game_day(now: datetime) -> date:
+def game_day(now: datetime) -> date:
     """The US date whose games are on. It turns at 12:00 UTC, early morning in
     the east, so a night game stays in its day and nobody is woken up."""
     return (now - timedelta(hours=12)).date()
@@ -157,7 +160,7 @@ class ScratchPush:
         if phone is None:
             return
         season, week, games = self._week()
-        today = _game_day(now).isoformat()
+        today = game_day(now).isoformat()
         playing = {team for game in games
                    if game.get("date") == today and game.get("status") == "pre_game"
                    for team in (game.get("home"), game.get("away"))}

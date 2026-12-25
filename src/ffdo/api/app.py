@@ -523,18 +523,41 @@ def create_app() -> FastAPI:
         fetched, the last one that could is used, or the list's own."""
         cache = injury_caches.setdefault((nfl.season, nfl.week), _TTLCache(ttl_seconds=300))
 
-        def _load() -> dict[str, str | None]:
+        def _load() -> weekly_projections_mod.PlayerNews:
             try:
-                return weekly_projections_mod.fetch_injuries(sleeper, nfl.season, nfl.week)
+                return weekly_projections_mod.fetch_news(sleeper, nfl.season, nfl.week)
             except _FEED_ERRORS as exc:
                 logging.getLogger("ffdo.api").warning(
                     "injury status: fetch failed for week %s (%s)", nfl.week, exc)
-                return cache.value or {}
+                # An old injury still says something, an old gap in the
+                # projections doesn't.
+                return weekly_projections_mod.PlayerNews(
+                    cache.value.injuries if cache.has_value() else {}, frozenset())
 
         changed = {pid: replace(profiles[pid], injury_status=status)
-                   for pid, status in cache.get(_load).items()
+                   for pid, status in cache.get(_load).injuries.items()
                    if pid in profiles and profiles[pid].injury_status != status}
         return {**profiles, **changed}
+
+    def _without_unprojected(nfl, games: list[dict], profiles: dict) -> dict:
+        """`profiles` with everyone marked who plays today and whom Sleeper
+        projects for nothing, although it projects his team. Call it after
+        `_with_current_injuries`, whose answer it uses.
+
+        Sleeper drops the projection of a player who won't be on the field
+        without always giving him a status, and ESPN's can stay up."""
+        cache = injury_caches.get((nfl.season, nfl.week))
+        if cache is None or not cache.has_value():
+            return profiles
+        today = scratch_push.game_day(datetime.now(timezone.utc)).isoformat()
+        playing = {team for game in games
+                   if game.get("date") == today and game.get("status") == "pre_game"
+                   for team in (game.get("home"), game.get("away"))}
+        marked = {pid: replace(profiles[pid], injury_status=weekly_lineup_mod.UNPROJECTED)
+                  for pid in cache.value.unprojected
+                  if pid in profiles and profiles[pid].team in playing
+                  and profiles[pid].injury_status in (None, "Questionable", "Doubtful")}
+        return {**profiles, **marked}
 
     def _scratches_json(nfl, rows, starters, locked_teams, profiles, valued, lg) -> list[dict]:
         """Your starters who are ruled out before their game, for the alert."""
@@ -1981,6 +2004,7 @@ def create_app() -> FastAPI:
         current_starters = espn_rosters_mod.slot_aligned_starters(
             mroster_raw, cw, lg.roster_id, lg.starting_slots)
 
+        profiles = _without_unprojected(nfl, games, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
         bye_teams = schedule_mod.bye_teams(games, all_teams) if games else frozenset()
         locked_teams = schedule_mod.locked_teams(games)
@@ -2108,6 +2132,7 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
+        profiles = _without_unprojected(nfl, games, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
         bye_teams = schedule_mod.bye_teams(games, all_teams) if games else frozenset()
         locked_teams = schedule_mod.locked_teams(games)
@@ -2704,6 +2729,7 @@ def create_app() -> FastAPI:
                     if your_standings_rank is not None else None),
             }
 
+        profiles = _without_unprojected(nfl_now, games, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
         bye_teams = schedule_mod.bye_teams(games, all_teams) if games else frozenset()
         locked_teams = schedule_mod.locked_teams(games)
@@ -2852,6 +2878,7 @@ def create_app() -> FastAPI:
         finally:
             sleeper.close()
 
+        profiles = _without_unprojected(nfl, games, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
         bye_teams = schedule_mod.bye_teams(games, all_teams) if games else frozenset()
         locked_teams = schedule_mod.locked_teams(games)
