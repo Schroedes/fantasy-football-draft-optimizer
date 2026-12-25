@@ -4,7 +4,9 @@ arguments for every screen."""
 import copy
 import json
 import logging
+import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -712,9 +714,9 @@ def test_weekly_projections_outage_still_loads_the_page(
 def test_a_finished_week_is_fetched_once_both_sources_have_answered(monkeypatch, tmp_path):
     base, calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", fmt="redraft")
     # ESPN has week 2 only; Sleeper has them all.
-    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", lambda season, week: [week])
-    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.parse", lambda raw, season, week, **_: {
-        "p_rb": WeeklyProjection("p_rb", season, week, {"rush_yd": 60.0})} if raw == [2] else {})
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", lambda season: [])
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.parse", lambda raw, season, **_: {
+        2: {"p_rb": WeeklyProjection("p_rb", season, 2, {"rush_yd": 60.0})}})
     clock = [1000.0]
     monkeypatch.setattr(app_mod.time, "monotonic", lambda: clock[0])
     client = TestClient(create_app())
@@ -726,6 +728,24 @@ def test_a_finished_week_is_fetched_once_both_sources_have_answered(monkeypatch,
     clock[0] += 3600
     assert client.get(f"{base}/season").status_code == 200
     assert _projected_weeks(calls) == [1, *range(3, 11)]
+
+
+def test_espn_is_asked_once_for_all_the_weeks_a_page_loads(monkeypatch, tmp_path):
+    """Its answer has every week. The weeks are loaded side by side, so they
+    must share the one request that is still running."""
+    base, _calls = _seed_dynasty(monkeypatch, tmp_path, "sleeper", fmt="redraft")
+    asked = []
+
+    def _slow(season):
+        asked.append(season)
+        time.sleep(0.1)
+        raise httpx.ReadTimeout("ESPN took too long")
+
+    monkeypatch.setattr("ffdo.ingest.espn.weekly_projections.fetch", _slow)
+    client = TestClient(create_app())
+
+    assert [client.get(f"{base}/season").status_code for _ in range(2)] == [200, 200]
+    assert asked == [2026]
 
 
 def test_dynasty_values_know_how_many_games_a_player_missed(monkeypatch, tmp_path):

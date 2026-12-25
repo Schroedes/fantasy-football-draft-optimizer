@@ -6,6 +6,7 @@ import csv
 import io
 import logging
 import re
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -414,7 +415,10 @@ def create_app() -> FastAPI:
     # season view re-opened every few minutes to stay accurate.
     roster_count_caches: dict[str, _TTLCache] = {}
     weekly_proj_caches: dict[tuple[int, int], _TTLCache] = {}
-    espn_weekly_caches: dict[tuple[int, int], _TTLCache] = {}
+    # By season, because one answer from ESPN has every week. The lock is for the
+    # weeks being loaded side by side: one asks ESPN, the rest wait and share.
+    espn_weekly_caches: dict[int, _TTLCache] = {}
+    espn_weekly_lock = threading.Lock()
     # Shorter than the projections it comes with: inactive players are named
     # 90 minutes before kickoff, and that is when a scratched starter matters.
     injury_caches: dict[tuple[int, int], _TTLCache] = {}
@@ -460,8 +464,8 @@ def create_app() -> FastAPI:
     def _weekly_proj_cache_for(season: int, week: int) -> _TTLCache:
         return weekly_proj_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
 
-    def _espn_weekly_cache_for(season: int, week: int) -> _TTLCache:
-        return espn_weekly_caches.setdefault((season, week), _TTLCache(ttl_seconds=900))
+    def _espn_weekly_cache_for(season: int) -> _TTLCache:
+        return espn_weekly_caches.setdefault(season, _TTLCache(ttl_seconds=900))
 
     def _weekly_projections(
         sleeper: client_mod.SleeperClient, season: int, week: int, *,
@@ -475,20 +479,20 @@ def create_app() -> FastAPI:
         cached on its own, failure included: with both sources down there is
         no result to keep, and ESPN must not be waited for on every page load.
         """
-        def _load_espn() -> dict[str, models_mod.WeeklyProjection]:
+        def _load_espn() -> dict[int, dict[str, models_mod.WeeklyProjection]]:
             log = logging.getLogger("ffdo.api")
             try:
-                projected = espn_weekly_mod.parse(
-                    espn_weekly_mod.fetch(season, week), season, week,
+                by_week = espn_weekly_mod.parse(
+                    espn_weekly_mod.fetch(season), season,
                     espn_id_index=espn_id_index, profiles=profiles)
             except _FEED_ERRORS as exc:
-                log.warning("weekly projections: ESPN failed for week %s (%s)",
-                            week, exc)
+                log.warning("weekly projections: ESPN failed (%s) -- using "
+                            "Sleeper's alone for 15 minutes", exc)
                 return {}
-            if not projected:
+            if not by_week:
                 log.warning("weekly projections: ESPN had no usable projections "
-                            "for week %s", week)
-            return projected
+                            "for %s", season)
+            return by_week
 
         def _load() -> dict[str, models_mod.WeeklyProjection]:
             log = logging.getLogger("ffdo.api")
@@ -500,7 +504,12 @@ def create_app() -> FastAPI:
                 log.warning("weekly projections: Sleeper failed for week %s (%s)",
                             week, exc)
 
-            from_espn = _espn_weekly_cache_for(season, week).get(_load_espn)
+            with espn_weekly_lock:
+                espn_weeks = _espn_weekly_cache_for(season).get(_load_espn)
+            from_espn = espn_weeks.get(week, {})
+            if espn_weeks and not from_espn:
+                log.warning("weekly projections: ESPN had no usable projections "
+                            "for week %s", week)
             if sleeper_error is not None and not from_espn:
                 # Callers turn this into a 502. They don't catch everything a
                 # malformed answer raises.
