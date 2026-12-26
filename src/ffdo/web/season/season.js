@@ -354,11 +354,13 @@ function renderLineup() {
     </div>`;
   }).join("");
 
-  // Projections we raised, for the starters and suggestions they affect.
+  // Projections we changed, for the starters and suggestions they affect.
   const news = new Map(d.diff.flatMap(row => [row.current, row.optimal, row.benched])
-    .filter(p => p && p.raised_by).map(p => [p.player_id, p]));
+    .filter(p => p && (p.raised_by || p.lowered_by)).map(p => [p.player_id, p]));
+  const note = text => `<div class="lineup-team">${text}</div>`;
   const notes = [...news.values()].map(p =>
-    `<div class="lineup-team">${escapeHtml(p.name)}'s projection is raised because ${escapeHtml(p.raised_by)} is out.</div>`).join("");
+    (p.raised_by ? note(`${escapeHtml(p.name)}'s projection is raised because ${escapeHtml(p.raised_by)} is out.`) : "")
+    + (p.lowered_by ? note(`${escapeHtml(p.name)}'s projection is lowered for the forecast: ${escapeHtml(p.lowered_by)}.`) : "")).join("");
 
   return `${renderScratches(d.scratches)}<div class="lineup-header">${escapeHtml(header)}</div><div class="lineup-list">${rows}</div>${notes}`;
 }
@@ -504,8 +506,9 @@ function renderThisWeek(week) {
   const ifSits = r => `If ${escapeHtml(r.if_sits.name)} (${escapeHtml(r.if_sits.status)}${practiced[r.if_sits.practice] || ""}) sits, about a
     ${Math.round(r.chance * 100)}% chance: ${r.points} projected points`;
   // The player himself may be hurt too.
-  const news = r => r.raised_by
-    ? `<div>Projection raised because ${escapeHtml(r.raised_by.name)} is out</div>` : "";
+  const news = r => (r.raised_by
+    ? `<div>Projection raised because ${escapeHtml(r.raised_by.name)} is out</div>` : "")
+    + (r.lowered_by ? `<div>Projection lowered for the forecast: ${escapeHtml(r.lowered_by)}</div>` : "");
   const caveat = p => ["Questionable", "Doubtful"].includes(p.status)
     ? `<div>${escapeHtml(p.name)} is ${escapeHtml(p.status.toLowerCase())} himself${practiced[p.practice] || ""}</div>` : "";
   const gain = points => `<span class="lineup-delta">+${points}</span> for your lineup`;

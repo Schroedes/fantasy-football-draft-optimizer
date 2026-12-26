@@ -11,6 +11,11 @@ game has already started is never suggested as a swap). Weekly
 projections for quarterbacks, running backs, receivers and tight ends
 average Sleeper's and ESPN's; if one is down, the other is used.
 
+In the last day before an outdoor game, rain and strong gusts lower those
+projections in the lineup and this week's pickups, and the page says so. The
+forecast comes from [Open-Meteo](https://open-meteo.com) (CC BY 4.0, free for
+non-commercial use), which is only sent the stadiums' coordinates.
+
 Dynasty values cover this season and the next five. A model trained on
 every NFL season since 1999, scored with your league's own settings,
 forecasts the later ones from a player's level, age, draft pick and past
