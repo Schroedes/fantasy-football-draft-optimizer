@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -326,6 +326,7 @@ def create_app() -> FastAPI:
     from ffdo.engine import scorecard as scorecard_mod
     from ffdo.engine import trade_value as trade_value_mod
     from ffdo.engine import trade_targets as trade_targets_mod
+    from ffdo.engine import weather as weather_mod
     from ffdo.engine import matchup_score as matchup_score_mod
     from ffdo.engine.dynasty_market import DynastyMarket
     from ffdo.ingest.sleeper import matchups as matchups_mod
@@ -342,6 +343,7 @@ def create_app() -> FastAPI:
     from ffdo.ingest import rosteraudit as rosteraudit_mod
     from ffdo.ingest import rosters as rosters_mod
     from ffdo.ingest import teams as teams_mod
+    from ffdo.ingest import weather as weather_feed_mod
     from ffdo.ingest.espn import actuals as espn_actuals_mod
     from ffdo.ingest.espn import connect as espn_connect_mod
     from ffdo.ingest.espn import client as espn_client_mod
@@ -446,6 +448,10 @@ def create_app() -> FastAPI:
     # An hour, though the schedule rarely changes: the fallback table is
     # cached here too, so this also bounds how long an outage outlives itself.
     bye_week_caches: dict[int, _TTLCache] = {}
+    # nflverse's schedule file, for where and when the outdoor games are. The
+    # league can move a kickoff within the week, but not within hours.
+    outdoor_games_caches: dict[tuple[int, int], _TTLCache] = {}
+    weather_caches: dict[tuple[int, int], _TTLCache] = {}
     # In the background, because reading a room's past auctions takes about
     # twenty requests and the live board must not wait for them.
     room_curves: dict[tuple, BackgroundValue] = {}
@@ -593,15 +599,20 @@ def create_app() -> FastAPI:
     def _this_weeks_points(
         lg: TrackedLeague, nfl, weekly_proj: dict, *, espn_id_index: dict, profiles: dict,
         bye_teams: frozenset[str], locked_teams: frozenset[str],
-    ) -> tuple[dict[str, float], dict[str, str]]:
+    ) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
         """(this week's projected points for everyone who can play, whose were
-        raised because of whom) -- see `injury_upside.after_ruled_out`.
+        raised because of whom, whose were lowered for what weather) -- see
+        `injury_upside.after_ruled_out` and `weather.after_weather`.
         `profiles` must carry current injuries. Every screen that picks your
         lineup uses this, so that they agree."""
         points = weekly_lineup_mod.playable_points(
             weekly_proj, lg, weekly_points=weekly_proj, profiles=profiles, bye_teams=bye_teams)
-        if nfl.season_type != "regular" or nfl.complete or nfl.week < 2:
-            return points, {}
+        if nfl.season_type != "regular" or nfl.complete:
+            return points, {}, {}
+        weather = _weather_by_team(nfl)
+        if nfl.week < 2:
+            points, lowered = weather_mod.after_weather(points, profiles, weather)
+            return points, {}, lowered
         last_week = _projections_through(
             nfl.season, nfl.week, first=nfl.week - 1,
             espn_id_index=espn_id_index, profiles=profiles)[0] or {}
@@ -614,11 +625,46 @@ def create_app() -> FastAPI:
             return (profiles[pid].team in locked_teams and pid in weekly_proj
                     and _score(weekly_proj[pid]) > 0)
 
-        return injury_upside_mod.after_ruled_out(
+        # Before the weather: last week's projections had that week's.
+        points, raised = injury_upside_mod.after_ruled_out(
             points,
             {pid: _score(line) for pid, line in last_week.items()
              if pid in profiles and not _hurt_in_the_game(pid)},
             profiles)
+        points, lowered = weather_mod.after_weather(points, profiles, weather)
+        return points, raised, lowered
+
+    def _weather_by_team(nfl) -> dict[str, weather_mod.GameWeather]:
+        """The forecast for teams that play outdoors within a day. Past that
+        a forecast is too rough to act on. A game that has started keeps the
+        last one from before, and a failed fetch keeps the last answer."""
+        key = (nfl.season, nfl.week)
+        log = logging.getLogger("ffdo.api")
+        games_cache = outdoor_games_caches.setdefault(key, _TTLCache(ttl_seconds=3 * 3600))
+        cache = weather_caches.setdefault(key, _TTLCache(ttl_seconds=1800))
+
+        def _load_games() -> list[weather_feed_mod.OutdoorGame]:
+            try:
+                return weather_feed_mod.outdoor_games(_fetch_schedule_csv(), *key)
+            except (*_FEED_ERRORS, csv.Error) as exc:
+                log.warning("weather: schedule unusable (%s) -- projections "
+                            "leave the weather out for games not seen yet", exc)
+                return games_cache.value or []
+
+        def _load() -> dict[str, weather_mod.GameWeather]:
+            known = cache.value or {}
+            now = datetime.now(timezone.utc)
+            soon = [g for g in games_cache.get(_load_games)
+                    if now < g.kickoff <= now + timedelta(hours=24)]
+            if not soon:
+                return known
+            try:
+                return {**known, **weather_feed_mod.parse(weather_feed_mod.fetch(soon), soon)}
+            except _FEED_ERRORS as exc:
+                log.warning("weather: forecast failed (%s) -- using the last one", exc)
+                return known
+
+        return cache.get(_load)
 
     def _schedule_cache_for(season: int, week: int) -> _TTLCache:
         return schedule_caches.setdefault((season, week), _TTLCache(ttl_seconds=60))
@@ -1996,7 +2042,7 @@ def create_app() -> FastAPI:
         locked_now = schedule_mod.week_locked(games)
 
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        points, raised = _this_weeks_points(
+        points, raised, lowered = _this_weeks_points(
             lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
             bye_teams=bye_teams, locked_teams=locked_teams)
         valued = weekly_lineup_mod.weekly_value(all_pids, lg, points=points, profiles=profiles)
@@ -2019,6 +2065,7 @@ def create_app() -> FastAPI:
                 "team": prof.team if prof else None,
                 "value": round(vp.vor, 1) if vp is not None else 0.0,
                 "raised_by": profiles[raised[pid]].full_name if pid in raised else None,
+                "lowered_by": lowered.get(pid),
             }
 
         return {
@@ -2123,7 +2170,7 @@ def create_app() -> FastAPI:
         locked_now = schedule_mod.week_locked(games)
 
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        points, raised = _this_weeks_points(
+        points, raised, lowered = _this_weeks_points(
             lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
             bye_teams=bye_teams, locked_teams=locked_teams)
         valued = weekly_lineup_mod.weekly_value(all_pids, lg, points=points, profiles=profiles)
@@ -2152,6 +2199,7 @@ def create_app() -> FastAPI:
                 "team": prof.team if prof else None,
                 "value": round(vp.vor, 1) if vp is not None else 0.0,
                 "raised_by": profiles[raised[pid]].full_name if pid in raised else None,
+                "lowered_by": lowered.get(pid),
             }
 
         return {
@@ -2719,7 +2767,7 @@ def create_app() -> FastAPI:
 
         current_starters = espn_rosters_mod.slot_aligned_starters(
             mroster_raw, cw, lg.roster_id, lg.starting_slots)
-        points, _raised = _this_weeks_points(
+        points, _raised, _lowered = _this_weeks_points(
             lg, nfl_now, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
             bye_teams=bye_teams, locked_teams=locked_teams)
         weekly_valued = weekly_lineup_mod.weekly_value(
@@ -2866,7 +2914,7 @@ def create_app() -> FastAPI:
         locked_teams = schedule_mod.locked_teams(games)
 
         all_pids = {pid for r in rosters for pid in r.player_ids}
-        points, _raised = _this_weeks_points(
+        points, _raised, _lowered = _this_weeks_points(
             lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
             bye_teams=bye_teams, locked_teams=locked_teams)
         weekly_valued = weekly_lineup_mod.weekly_value(
@@ -3174,14 +3222,14 @@ def create_app() -> FastAPI:
         reports = _practice_reports(nfl, profiles)
         all_teams = frozenset(p.team for p in profiles.values() if p.team)
         locked_teams = schedule_mod.locked_teams(games)
-        points, raised = _this_weeks_points(
+        points, raised, lowered = _this_weeks_points(
             lg, nfl, weekly_proj, espn_id_index=espn_id_index, profiles=profiles,
             bye_teams=schedule_mod.bye_teams(games, all_teams), locked_teams=locked_teams)
         upside = injury_upside_mod.week_upside(
             free_agent_ids, waiver_value_mod.droppable_player_ids(you),
             points, valued, profiles, starters, locked_teams, lg,
             reports=reports)
-        return replace(upside, raised=raised)
+        return replace(upside, raised=raised, lowered=lowered)
 
     def _week_upside_json(upside: injury_upside_mod.WeekUpside, profiles: dict) -> dict:
         def _name(pid: str | None) -> dict | None:
@@ -3194,6 +3242,7 @@ def create_app() -> FastAPI:
         def _row(u) -> dict:
             return {
                 "raised_by": _name(upside.raised.get(u.player_id)),
+                "lowered_by": upside.lowered.get(u.player_id),
                 "player": _name(u.player_id), "drop": _name(u.drop_player_id),
                 "if_sits": _name(u.if_sits_id),
                 "chance": round(u.chance, 2), "points": round(u.points, 1),
@@ -3206,6 +3255,7 @@ def create_app() -> FastAPI:
             "adds": [_row(u) for u in upside.adds],
             "backups": [{
                 "raised_by": _name(upside.raised.get(b.player_id)),
+                "lowered_by": upside.lowered.get(b.player_id),
                 "player": _name(b.player_id), "if_sits": _name(b.if_sits_id),
                 "behind": _name(b.behind_id), "chance": round(b.chance, 2),
                 "points": round(b.points, 1), "gain": round(b.gain, 1),

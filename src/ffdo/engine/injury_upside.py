@@ -109,6 +109,7 @@ class WeekUpside:
     lineup: frozenset[str] = frozenset()   # your best lineup if everyone plays
     reports: Mapping[str, PracticeReport] = field(default_factory=dict)
     raised: Mapping[str, str] = field(default_factory=dict)   # see after_ruled_out
+    lowered: Mapping[str, str] = field(default_factory=dict)  # see weather.after_weather
     checked: int | None = None             # free agents looked at; None if not possible
 
     @property
