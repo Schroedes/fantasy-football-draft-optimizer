@@ -77,3 +77,11 @@ def _no_live_dynasty_market(monkeypatch):
     def _down(*, te_premium):
         raise httpx.ConnectError("network is off in tests")
     monkeypatch.setattr("ffdo.ingest.rosteraudit.fetch", _down)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_weather(monkeypatch):
+    """Same for the forecast: "down" by default, which changes no projection."""
+    def _down(games):
+        raise httpx.ConnectError("network is off in tests")
+    monkeypatch.setattr("ffdo.ingest.weather.fetch", _down)
